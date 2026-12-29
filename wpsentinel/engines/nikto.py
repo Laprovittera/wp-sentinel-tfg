@@ -11,6 +11,12 @@ from ..config import get_config
 from ..models import Confidence, Evidence, Severity
 from .base import BaseEngine, ParsedResult, ScanContext
 
+_INFO_PATTERNS = re.compile(
+    r"no cgi directories found|host\(s\) tested|scan terminated|multiple ips found|"
+    r"platform:|ssl info|uncommon header", re.I)
+_LOW_PATTERNS = re.compile(
+    r"server may leak inodes via etags|x-powered-by|access-control-allow-origin",
+    re.I)
 _SEV_GUESS = [
     (re.compile(r"backup|\.bak|old copy|config file|\.zip|\.sql", re.I), "medium"),
     (re.compile(r"indexing|directory browsing|osvdb-3268|osvdb-3233", re.I), "low"),
@@ -20,6 +26,10 @@ _SEV_GUESS = [
 
 
 def _severity(line: str) -> str:
+    if _INFO_PATTERNS.search(line):
+        return "info"
+    if _LOW_PATTERNS.search(line):
+        return "low"
     for rx, sev in _SEV_GUESS:
         if rx.search(line):
             return sev

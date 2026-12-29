@@ -53,3 +53,23 @@ def test_bad_json_returns_empty():
     r = parse_wapiti_json("not json{{{")
     assert r.findings == []
     assert "no parseable" in r.summary
+
+
+def test_ldap_injection_without_differential_proof_is_suspected_low():
+    raw = '{"classifications": {}, "vulnerabilities": {"LDAP Injection": [' \
+          '{"method": "GET", "path": "https://example.com/wp-json/oembed/1.0/embed", ' \
+          '"parameter": "format", "info": "LDAP Injection via injection in the parameter format", ' \
+          '"level": 4, "module": "ldap", "curl_command": "curl https://example.com/?format=*))"}]}}'
+    r = parse_wapiti_json(raw)
+    f = r.findings[0]
+    assert f.category == "ldap-injection"
+    assert f.status.value == "suspected"
+    assert f.confidence.value == "low"
+    assert f.verified is False
+
+
+def test_sqli_and_xss_with_payload_proof_stay_verified():
+    r = parse_wapiti_json(_load("wapiti.json"))
+    by_cat = {f.category: f for f in r.findings}
+    assert by_cat["sql-injection"].status.value == "verified"
+    assert by_cat["xss"].status.value == "verified"

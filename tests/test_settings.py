@@ -37,12 +37,29 @@ def test_secret_is_encrypted_at_rest(monkeypatch):
     assert s2.get_secret("wpscan_api") == "super-secret-token-value"
 
 
-def test_env_takes_precedence(monkeypatch):
-    monkeypatch.setenv("WPSCAN_API_TOKEN", "env-token")
+def test_token_store_takes_precedence_over_env(monkeypatch):
+    monkeypatch.setenv("WPSCAN_API_TOKEN", "env-token-OLD")
     s = _make()
-    s.set_secret("wpscan_api", "db-token")
-    assert s.get_secret("wpscan_api") == "env-token"
+    s.set_secret("wpscan_api", "db-token-NEW1")
+    assert s.get_secret("wpscan_api") == "db-token-NEW1"
+    assert s.secret_source("wpscan_api") == "app"
+
+
+def test_env_is_fallback_when_store_empty(monkeypatch):
+    monkeypatch.setenv("WPSCAN_API_TOKEN", "env-token-FALLBACK")
+    s = _make()
+    assert s.get_secret("wpscan_api") == "env-token-FALLBACK"
     assert s.secret_source("wpscan_api") == "environment"
+
+
+def test_replacing_token_decrypts_new_last_four_chars():
+    s = _make()
+    s.set_secret("wpscan_api", "wpscan-old-token-AAAA")
+    s.set_secret("wpscan_api", "wpscan-new-token-BBBB")
+    stored = s.get_secret("wpscan_api")
+    assert stored is not None and stored[-4:] == "BBBB"
+    assert stored != "wpscan-old-token-AAAA"
+    assert s.secret_source("wpscan_api") == "app"
 
 
 def test_intel_providers_roundtrip():

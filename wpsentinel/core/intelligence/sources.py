@@ -244,23 +244,26 @@ class WPScanProvider(VulnerabilityProvider):
         if not self.configured():
             return False, "no API token configured"
         try:
-            r = self._get(f"{self.api_base}/plugins/akismet",
+            r = self._get(f"{self.api_base}/status",
                           headers=self._auth())
         except ProviderRateLimited:
-            return False, "rate limited - try again later"
+            return False, "rate limit exceeded (HTTP 429) - daily quota exhausted; try again later"
         except ProviderUnavailable as e:
             return False, f"connection failed: {e}"
         if r.status_code == 200:
             return True, "connection OK"
         if r.status_code in (401, 403):
-            return False, "token rejected (401/403) - check your API token"
+            return False, "token rejected (HTTP 401/403) - invalid API token"
+        if r.status_code == 429:
+            return False, "rate limit exceeded (HTTP 429) - daily quota exhausted; try again later"
         if r.status_code == 404:
             return True, "connection OK (token valid)"
         return False, f"unexpected HTTP {r.status_code}"
 
     def _auth(self) -> Dict[str, str]:
-        token = self.token() or ""
-        return {"Authorization": f"Bearer {token}"}
+        token = (self.token() or "").strip()
+        # WPScan API uses the literal "Token token=<token>" Authorization scheme.
+        return {"Authorization": f"Token token={token}"}
 
     def lookup_component(self, component: str, version: Optional[str],
                          component_type: str = "plugin") -> List[Vuln]:

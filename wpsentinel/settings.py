@@ -2,14 +2,12 @@
 
 Two sources of truth are merged:
 
-- environment variables (e.g. ``WPSCAN_API_TOKEN``): read via
-  :func:`get_config`; they act as the default and as the operator's secure
-  channel (CI, containers, systemd). When an env var is set it always wins,
-  so the web UI cannot clobber it.
-- the application settings table (SQLite): used for values managed from the
-  UI. Secrets are encrypted at rest with Fernet; the key lives in a local
-  file ``data/.settings.key`` (mode 0600). The key is never exposed and a
-  token is never returned to the frontend (only a masked preview).
+- the application settings table (SQLite / "Token store"): values managed
+  from the UI. Secrets are encrypted at rest with Fernet; the key lives in a
+  local file ``data/.settings.key`` (mode 0600). A saved token takes precedence
+  so replacing it in the UI takes effect immediately.
+- environment variables (e.g. ``WPSCAN_API_TOKEN``): fallback channel for
+  CI, containers and systemd when no token is saved in the Token store.
 
 Nothing sensitive is ever written to logs or reports.
 """
@@ -124,16 +122,22 @@ class SettingsManager:
             ).fetchone()
 
     def get_secret(self, name: str) -> Optional[str]:
-        """Token resolution: environment first, encrypted DB store second."""
+        """Token resolution: encrypted Token store first, env fallback.
+
+        A token saved from the UI must take effect immediately; WPSCAN_API_TOKEN
+        in .env remains the fallback when no token is stored.
+        """
+        row = self._secret_row(name)
+        if row is not None:
+            stored = self._decrypt(row["value"])
+            if stored:
+                return stored
         env_var = _env_name(name)
         if env_var:
             val = _env(env_var)
             if val:
                 return val
-        row = self._secret_row(name)
-        if row is None:
-            return None
-        return self._decrypt(row["value"]) or None
+        return None
 
     def has_secret(self, name: str) -> bool:
         return bool(self.get_secret(name))
@@ -160,12 +164,13 @@ class SettingsManager:
         return val[:4] + "…" + val[-4:]
 
     def secret_source(self, name: str) -> str:
-        """Where the token comes from (env or app settings)."""
+        """Where the token comes from (app settings first, env fallback)."""
+        row = self._secret_row(name)
+        if row is not None and self._decrypt(row["value"]):
+            return "app"
         env_var = _env_name(name)
         if env_var and _env(env_var):
             return "environment"
-        if self._secret_row(name) is not None:
-            return "app"
         return "none"
 
     # -------------------------------------------------- intel settings

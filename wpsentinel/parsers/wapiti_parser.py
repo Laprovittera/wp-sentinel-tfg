@@ -23,6 +23,24 @@ _CWE_RE = re.compile(r"CWE-(\d+)")
 
 LEVEL_TO_SEVERITY = {0: "info", 1: "low", 2: "medium", 3: "high", 4: "critical"}
 
+# Injection findings need a differential/active proof in Wapiti's reported
+# evidence; a reproduction curl command alone is not proof of injection.
+_INJECTION_CATEGORIES = {
+    "sql-injection", "ldap-injection", "xss", "command-execution", "xxe",
+    "ssrf", "crlf-injection", "open-redirect",
+}
+_PROOF_MARKERS = (
+    "time-based", "caused a", "able to inject", "was able to inject",
+    "command executed", "code execution", "alert(1)", "<script>", "injected",
+)
+
+
+def _has_differential_proof(it: dict, category: str) -> bool:
+    if category not in _INJECTION_CATEGORIES:
+        return True
+    text = " ".join(str(it.get(k) or "") for k in ("info", "detail", "response", "evidence")).lower()
+    return any(marker in text for marker in _PROOF_MARKERS)
+
 # Wapiti category -> internal category (with a sensible fallback)
 CATEGORY_MAP = {
     "sql injection": "sql-injection",
@@ -88,11 +106,19 @@ def parse_wapiti_json(raw: str, session_dir: Optional[Path] = None,
             method = it.get("method") or it.get("http_method") or "GET"
             severity = LEVEL_TO_SEVERITY.get(it.get("level", 0), "info")
             title = cat_name or it.get("module", "wapiti finding")
+            category = CATEGORY_MAP.get(str(title).lower(), _norm_category(title))
             cwe = _cwe_for(cat_name, classifications)
-            status = FindingStatus.VERIFIED if severity not in ("info", "low") or it.get("curl_command") \
-                else FindingStatus.SUSPECTED
+            differential = _has_differential_proof(it, category)
             if info_level or severity == "info":
                 status = FindingStatus.DETECTED
+                confidence = Confidence.MEDIUM
+            elif not differential:
+                status = FindingStatus.SUSPECTED
+                confidence = Confidence.LOW
+            else:
+                status = FindingStatus.VERIFIED if (severity not in ("info", "low") or it.get("curl_command")) \
+                    else FindingStatus.SUSPECTED
+                confidence = Confidence.MEDIUM
             evidence = Evidence(
                 type="http",
                 description=it.get("info") or title,
@@ -105,9 +131,9 @@ def parse_wapiti_json(raw: str, session_dir: Optional[Path] = None,
                 title=f"{title}: {url}",
                 description=(it.get("info") or "")[:2000],
                 severity=Severity.from_value(severity),
-                confidence=Confidence.MEDIUM,
+                confidence=confidence,
                 status=status,
-                category=CATEGORY_MAP.get(str(title).lower(), _norm_category(title)),
+                category=category,
                 cwe=cwe,
                 url=url,
                 method=method,

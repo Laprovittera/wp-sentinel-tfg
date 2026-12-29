@@ -41,6 +41,35 @@ def test_nikto_parses_findings():
     assert any(f.references for f in r.findings)  # OSVDB reference attached
 
 
+def test_nikto_classifies_informational_and_low_lines():
+    out = "\n".join([
+        "+ No CGI Directories found (use '-C all' to force check all possible dirs)",
+        "+ 1 host(s) tested",
+        "+ Scan terminated: 20 errors and 13 items reported on the remote host",
+        "+ Multiple IPs found: 1.2.3.4, 5.6.7.8",
+        "+ Platform:           Linux/Unix",
+        "+ SSL Info:           Subject: /CN=example.com",
+        "+ Uncommon header(s) 'panel' found, with contents: hpanel",
+        "+ Server may leak inodes via ETags, header found with file /favicon.ico",
+        "+ Retrieved x-powered-by header: PHP/8.1.34",
+        "+ Access-Control-Allow-Origin: *",
+        "+ Retrieved access-control-allow-origin header: *.",
+    ])
+    r = NiktoEngine().parse(out, "", _ctx())
+    by_text = {f.description: f.severity.value for f in r.findings}
+    assert by_text["No CGI Directories found (use '-C all' to force check all possible dirs)"] == "info"
+    assert by_text["1 host(s) tested"] == "info"
+    assert by_text["Scan terminated: 20 errors and 13 items reported on the remote host"] == "info"
+    assert by_text["Multiple IPs found: 1.2.3.4, 5.6.7.8"] == "info"
+    assert by_text["Platform:           Linux/Unix"] == "info"
+    assert by_text["SSL Info:           Subject: /CN=example.com"] == "info"
+    assert by_text["Uncommon header(s) 'panel' found, with contents: hpanel"] == "info"
+    assert by_text["Server may leak inodes via ETags, header found with file /favicon.ico"] == "low"
+    assert by_text["Retrieved x-powered-by header: PHP/8.1.34"] == "low"
+    assert by_text["Access-Control-Allow-Origin: *"] == "low"
+    assert by_text["Retrieved access-control-allow-origin header: *."] == "low"
+    assert not any(f.severity.value == "high" for f in r.findings)
+
 def test_wfuzz_parses_hits_into_endpoints():
     out = (
         '{"fuzzurl":"https://example.com/FUZZ","result":['
@@ -157,3 +186,19 @@ def test_httpx_uses_projectdiscovery_binary_not_python(monkeypatch):
         else "/usr/bin/httpx" if name == "httpx" else None,
     )
     assert HttpxEngine().find_binary() == "/usr/bin/httpx-toolkit"
+
+
+def test_httpx_build_command_uses_list_file_for_httpx_toolkit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from wpsentinel.engines import httpx as httpx_mod
+    class _Cfg:
+        work_dir = tmp_path
+        http_timeout = 20
+    monkeypatch.setattr(httpx_mod, "get_config", lambda: _Cfg())
+    ctx = _ctx()
+    args = HttpxEngine().build_command(ctx)
+    assert "-u" not in args
+    assert "-l" in args
+    target_file = args[args.index("-l") + 1]
+    assert open(target_file, encoding="utf-8").read().strip() == ctx.target.base_url
+    assert args[0] == "httpx-toolkit"

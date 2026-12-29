@@ -107,7 +107,8 @@ def test_partial_intel_uses_native_priority_rationale_in_reports():
     report_html = render_html(report)
 
     assert "EPSS or CVSS missing; native severity fallback (CRITICAL)" in markdown
-    assert "EPSS or CVSS missing; severity fallback (critical)" in report_html
+    assert "CVE-2024-0001 · CVSS 10,0" in report_html
+    assert "Severity fallback" not in report_html
 
 
 def test_cvss_sin_epss_usa_severidad_nativa():
@@ -279,8 +280,8 @@ def test_panel_y_cinco_exporters_respetan_orden_persistido():
     html = render_html(report)
     assert html.index("01 KEV primero") < html.index("02 Hardening crítico")
     assert html.index("02 Hardening crítico") < html.index("03 CVE de EPSS bajo")
-    assert "CISA KEV: exploited in the wild" in html
-    assert "6.5" in html and "EPSS 1.0%" in html
+    assert "En CISA KEV" in html
+    assert "6,5" in html and "EPSS 0,01" in html
 
     sarif_doc = json.loads(render_sarif("s1", db))
     assert sarif_doc["runs"][0]["properties"]["priority_rule"] \

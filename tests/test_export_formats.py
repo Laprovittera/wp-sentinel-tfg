@@ -43,7 +43,7 @@ def _mkdb(tmp_path):
         "scan_id": "scan-1", "raw": "https://example.com/", "host": "example.com",
         "ip": None, "is_wordpress": True, "fingerprint": {}, "dns_ok": True,
         "dns_ips": [], "reachable": True, "base_url": "https://example.com",
-        "authorized": True, "created_at": 1.0,
+        "authorized": False, "created_at": 1.0,
     })
     return db
 

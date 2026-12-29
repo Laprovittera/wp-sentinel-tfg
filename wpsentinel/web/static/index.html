@@ -145,7 +145,10 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
 .frow:hover td{background:var(--panel2)}
 .filters{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
 .filters select,.filters input{width:auto;padding:6px 8px;font-size:12px}
-.priority-cell{min-width:145px}.priority-meta{display:block;font-size:11px;color:var(--mut);margin-top:3px}
+.priority-cell{min-width:130px}.priority-meta{display:block;font-size:11px;color:var(--mut);margin-top:3px}
+.intel{font-size:11px;color:var(--txt);margin-top:4px;line-height:1.4}
+.evidence-cell{min-width:220px;max-width:420px;word-break:break-word}
+.evidence-cell details summary{cursor:pointer;color:var(--accent)}
 .term{background:#10161A;border:1px solid var(--line);border-radius:8px;height:340px;overflow-y:auto;padding:10px;font-size:12px;line-height:1.6;font-family:'Courier New',Courier,monospace}
 .term .t{color:var(--mut)}
 .term .e{color:var(--err)}
@@ -154,7 +157,7 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
 .modal{background:var(--panel);border:1px solid var(--line);border-radius:12px;max-width:860px;width:94%;max-height:86vh;overflow-y:auto;padding:22px}
 .modal h2{margin-top:0}
 .modal .close{float:right;cursor:pointer;color:var(--mut);font-size:20px}
-.evbox{background:#10161A;border-radius:6px;padding:10px;margin:8px 0;font-size:12px;white-space:pre-wrap;word-break:break-all;border-left:3px solid var(--line)}
+.evbox{background:#10161A;border-radius:6px;padding:10px;margin:8px 0;font-size:12px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;border-left:3px solid var(--line)}
 .scan-select{width:100%;margin-bottom:12px;font-size:12px}
 .empty{color:var(--mut);text-align:center;padding:30px}
 .hidden{display:none}
@@ -357,7 +360,7 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
           <input type="text" id="f-search" placeholder="search title/component" style="flex:1">
         </div>
         <table>
-          <thead><tr><th>Priority</th><th>Severity</th><th>Finding</th><th>Status</th><th>Component</th><th>CVE</th><th>Exploit</th></tr></thead>
+          <thead><tr><th>PRIORIDAD</th><th>HALLAZGO</th><th>ESTADO</th><th>CONFIANZA</th><th>COMPONENTE</th><th>EVIDENCIA</th></tr></thead>
           <tbody id="findings-tbody"></tbody>
         </table>
       </div>
@@ -1210,17 +1213,23 @@ function renderDnsArchitectureGraph(d){
     {id:'txt',label:'TXT records',hub:'dns',records:txtRecords},
     {id:'tech',label:'Technologies',hub:'tech',records:[...techMap.values()].sort((a,b)=>a.label.localeCompare(b.label))},
   ];
-  const MAX_PER_BRANCH=10, ROW_HEIGHT=46, GROUP_GAP=14;
+  const MAX_PER_BRANCH=10, MIN_ROW_HEIGHT=46, GROUP_GAP=14, IP_SLOT=34;
   let cursor=42;
   branchDefs.forEach(branch=>{
     branch.total=branch.records.length;
     branch.shown=branch.records.slice(0,MAX_PER_BRANCH);
     branch.omitted=Math.max(0,branch.total-branch.shown.length);
     branch.top=cursor;
-    branch.rowCount=Math.max(1,branch.shown.length);
-    branch.height=36+branch.rowCount*ROW_HEIGHT+GROUP_GAP;
+    const ipRows=rec=>Math.min(3,(rec.ips||[]).length);
+    const rowHeights=branch.shown.map(rec=>Math.max(MIN_ROW_HEIGHT, ipRows(rec)*IP_SLOT+12));
+    const totalRows=Math.max(MIN_ROW_HEIGHT,rowHeights.reduce((a,b)=>a+b,0));
+    branch.height=36+totalRows+GROUP_GAP;
     branch.center=branch.top+branch.height/2;
-    branch.rowYs=branch.shown.map((_,index)=>branch.top+30+index*ROW_HEIGHT);
+    let rowY=branch.top+30;
+    branch.rowYs=branch.shown.map((_,index)=>{
+      const center=rowY+rowHeights[index]/2; rowY+=rowHeights[index]; return center;
+    });
+    if(!branch.shown.length) branch.rowYs=[];
     cursor+=branch.height;
   });
 
@@ -1238,7 +1247,7 @@ function renderDnsArchitectureGraph(d){
     const ips=[...new Set(record.ips||[])].slice(0,3);
     ips.forEach((ip,ipIndex)=>{
       const ipId=`ip-${branch.id}-${index}-${ipIndex}`;
-      const ipY=node.y+(ipIndex-(ips.length-1)/2)*14;
+      const ipY=node.y+(ipIndex-(ips.length-1)/2)*IP_SLOT;
       const ipNode={id:ipId,kind:'ip',x:940,y:ipY,w:150,h:30,label:graphShortLabel(ip,22),detail:'IP address',title:ip};
       ipNodes.push(ipNode);
       links.push({from:id,to:ipId,kind:'ip'});
@@ -1261,9 +1270,10 @@ function renderDnsArchitectureGraph(d){
   }));
 
   const networkItems=[...networks.values()].sort((a,b)=>b.ips.size-a.ips.size).slice(0,14);
-  const networkY=(index,total)=>total<=1?cursor/2:58+index*(cursor-116)/(total-1);
+  const NETWORK_SLOT=50;
+  const networkY=index=>58+index*NETWORK_SLOT;
   const networkNodes=networkItems.map((network,index)=>({
-    id:`network-${index}`,kind:'network',x:1190,y:networkY(index,networkItems.length),w:220,h:42,
+    id:`network-${index}`,kind:'network',x:1190,y:networkY(index),w:220,h:42,
     label:graphShortLabel(network.asn||network.name||'Network',25),
     detail:graphShortLabel(network.name||`${network.ips.size} IPs`,28),
     title:[network.asn,network.name,`${network.ips.size} IP addresses`].filter(Boolean).join(' · '),
@@ -1272,9 +1282,10 @@ function renderDnsArchitectureGraph(d){
     links.push({from:id,to:`network-${index}`,kind:'network'})));
 
   const serviceItems=[...services.values()].sort((a,b)=>b.count-a.count).slice(0,12);
-  const serviceY=(index,total)=>total<=1?cursor/2:58+index*(cursor-116)/(total-1);
+  const SERVICE_SLOT=48;
+  const serviceY=index=>58+index*SERVICE_SLOT;
   const serviceNodes=serviceItems.map((service,index)=>({
-    id:`service-${index}`,kind:'service',x:1450,y:serviceY(index,serviceItems.length),w:170,h:38,
+    id:`service-${index}`,kind:'service',x:1450,y:serviceY(index),w:170,h:38,
     label:graphShortLabel(service.label,22),detail:`${service.count} host${service.count===1?'':'s'}`,title:service.label,
   }));
   serviceItems.forEach((service,index)=>service.recordIds.forEach(id=>
@@ -1283,7 +1294,7 @@ function renderDnsArchitectureGraph(d){
   const dnsBranches=branchDefs.filter(branch=>branch.hub==='dns');
   const dnsCenter=dnsBranches.reduce((sum,branch)=>sum+branch.center,0)/dnsBranches.length;
   const techBranch=branchDefs.find(branch=>branch.id==='tech');
-  const H=Math.max(390,cursor+46,networkItems.length*48+116,serviceItems.length*44+116);
+  const H=Math.max(390,cursor+46,networkItems.length*NETWORK_SLOT+116,serviceItems.length*SERVICE_SLOT+116);
   const parentWidth=el.parentElement&&el.parentElement.clientWidth||el.clientWidth;
   const viewportWidth=Math.max(360,window.innerWidth-80);
   const availableWidth=Math.max(360,Math.min(parentWidth||viewportWidth,viewportWidth));
@@ -1611,6 +1622,33 @@ function exploitBadge(f){
   return html||'<span class="small">-</span>';
 }
 
+function findingIntelLine(f){
+  const x=f.extra||{};
+  const parts=[];
+  const cves=Array.isArray(f.cve)?f.cve:(f.cve?[f.cve]:[]);
+  if(cves.length) parts.push(cves.join(', '));
+  if(typeof f.cvss==='number') parts.push('CVSS '+f.cvss.toFixed(1).replace('.',','));
+  const epss=typeof x.epss_score==='number'?x.epss_score:
+    (f.epss&&typeof f.epss.score==='number'?f.epss.score:null);
+  const epssPct=typeof x.epss_percentile==='number'?x.epss_percentile:
+    (f.epss&&typeof f.epss.percentile==='number'?f.epss.percentile:null);
+  if(epss!==null){
+    let e='EPSS '+epss.toFixed(2).replace('.',',');
+    if(epssPct!==null) e+=' (percentil '+Math.round(epssPct*100)+')';
+    parts.push(e);
+  }
+  const kev=f.kev||x.kev||{};
+  if(kev.known_exploited) parts.push('En CISA KEV');
+  if(x.exploit_public||x.public_exploit||x.exploit_available||f.exploit_public) parts.push('Exploit público');
+  return parts.join(' · ');
+}
+function findingEvidenceCell(f){
+  const parts=(f.evidence||[]).map(e=>(e&&(e.body_snippet||e.description))||'').filter(Boolean);
+  if(!parts.length) return '-';
+  const text=parts.join('\n');
+  const preview=text.slice(0,300), rest=text.slice(300);
+  return `<details onclick="event.stopPropagation()"><summary>ver evidencia</summary><div class="evbox">${esc(preview)}${rest?`<span class="ev-rest">${esc(rest)}</span>`:''}</div></details>`;
+}
 function renderFindings(){
   const tbody = $('findings-tbody');
   let list = findingCache.filter(f=>{
@@ -1622,21 +1660,26 @@ function renderFindings(){
     }
     return true;
   }).sort(compareFindingsByPriority);
-  tbody.innerHTML = list.map(f=>`
+  tbody.innerHTML = list.map(f=>{
+    const intel=findingIntelLine(f);
+    const component=esc(f.component||'-')+(f.installed_version?' '+esc(f.installed_version):'');
+    return `
     <tr class="frow" onclick="openFinding('${f.id}')">
-      <td class="priority-cell"><span class="badge ${(f.priority_band||'INFO').toLowerCase()}">${esc(f.priority_band||'INFO')}</span> <b>${Number(f.priority_score)||0}</b><span class="priority-meta">${esc(priorityReason(f))}</span></td>
-      <td><span class="badge ${f.severity}">${f.severity.toUpperCase()}</span></td>
-      <td><b>${esc(f.title)}</b></td>
+      <td class="priority-cell"><span class="badge ${(f.priority_band||'INFO').toLowerCase()}">${esc(f.priority_band||'INFO')}</span> <b>${Number(f.priority_score)||0}</b></td>
+      <td><b>${esc(f.title)}</b>${f.description?`<div class="fdesc">${esc(String(f.description).slice(0,200))}</div>`:''}${intel?`<div class="intel">${esc(intel)}</div>`:''}</td>
       <td>${esc(f.status||'detected')}</td>
-      <td>${esc(f.component||'')}${f.installed_version?' '+esc(f.installed_version):''}</td>
-      <td>${(f.cve||[]).join(', ')||'-'}</td>
-      <td>${exploitBadge(f)}</td>
-    </tr>`).join('') || '<tr><td colspan=7 class="empty">No findings</td></tr>';
+      <td>${esc(f.confidence||'low')}</td>
+      <td>${component}</td>
+      <td class="evidence-cell">${findingEvidenceCell(f)}</td>
+    </tr>`;}).join('') || '<tr><td colspan=6 class="empty">No findings</td></tr>';
 }
 
 function renderCounts(){
   const c = {critical:0,high:0,medium:0,low:0,info:0};
-  findingCache.forEach(f=>{ if(c[f.severity]!==undefined) c[f.severity]++; });
+  findingCache.forEach(f=>{
+    const band=String(f.priority_band||'INFO').toLowerCase();
+    if(c[band]!==undefined) c[band]++;
+  });
   Object.keys(c).forEach(k=>{ $('c-'+k).textContent = c[k]; });
 }
 

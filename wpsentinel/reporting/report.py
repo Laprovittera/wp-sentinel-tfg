@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 from ..storage.database import Database
 from ..core.risk import risk_summary
 from ..core.priority import PRIORITY_RULE_DESCRIPTION
+from ..core.surface import build_dnsdumpster
 
 
 def _security_score_data(engines: List[dict], findings: List[dict]) -> dict[str, Any]:
@@ -78,6 +79,12 @@ def build_report(scan_id: str, db: Database) -> Dict[str, Any]:
     endpoints = db.list_endpoints(scan_id)
     logs = db.list_logs(scan_id, limit=2000)
     risk = risk_summary(findings)
+    priority_counts = _priority_counts(findings)
+    risk = _coherent_risk(risk, priority_counts)
+    wordpress_version = _wordpress_version(techs, target)
+    plugins, themes = _collect_plugins_themes(techs, findings)
+    engine_finding_counts = _engine_finding_counts(findings)
+    architecture = build_dnsdumpster(scan_id, db) if target.get("host") else {}
     security_score_data = _security_score_data(engines, findings)
     # The dedicated report section is the sole presentation of score records;
     # keep the rest of each engine's operational statistics intact.
@@ -88,6 +95,7 @@ def build_report(scan_id: str, db: Database) -> Dict[str, Any]:
         stats.pop("external_security_scores", None)
         stats.pop("external_security_score_sources", None)
         row["stats"] = stats
+        row["findings"] = engine_finding_counts.get(row.get("engine"), 0)
         report_engines.append(row)
     return {
         "report_version": "2.0",
@@ -105,9 +113,12 @@ def build_report(scan_id: str, db: Database) -> Dict[str, Any]:
         "local_security_header_findings": security_score_data["local_header_findings"],
         "local_security_header_state_counts": security_score_data["local_header_state_counts"],
         "priority_rule": PRIORITY_RULE_DESCRIPTION,
+        "priority_counts": priority_counts,
+        "wordpress_version": wordpress_version,
         "technologies": techs,
-        "plugins": [t for t in techs if t["category"] == "plugin"],
-        "themes": [t for t in techs if t["category"] == "theme"],
+        "plugins": plugins,
+        "themes": themes,
+        "architecture": architecture,
         "endpoints": endpoints,
         # Database.list_findings is the single ordering source: persisted
         # priority_score DESC, then the documented stable tie-breakers.
@@ -338,81 +349,395 @@ def _score_label(row: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------- HTML
+_PRIORITY_BANDS = ("critical", "high", "medium", "low", "info")
+
+
+def _priority_counts(findings: List[dict]) -> Dict[str, int]:
+    counts = {band: 0 for band in _PRIORITY_BANDS}
+    for f in findings:
+        band = str(f.get("priority_band") or "INFO").strip().lower()
+        if band not in counts:
+            band = "info"
+        counts[band] += 1
+    return counts
+
+
+def _wordpress_version(technologies: List[dict], target: dict) -> str:
+    fp = target.get("fingerprint") if isinstance(target, dict) else None
+    if isinstance(fp, dict) and fp.get("wp_version"):
+        return str(fp["wp_version"])
+    for t in technologies:
+        if str(t.get("name") or "").strip().lower() == "wordpress" and t.get("version"):
+            return str(t["version"])
+    return "not detected"
+
+
+def _collect_plugins_themes(technologies: List[dict], findings: List[dict]):
+    out = {"plugin": {}, "theme": {}}
+
+    def add(kind: str, name: Any, version: Any, source: str) -> None:
+        name_s = str(name or "").strip()
+        if not name_s:
+            return
+        key = name_s.lower()
+        item = out[kind].setdefault(key, {
+            "name": name_s, "version": "", "category": kind, "source": source or "",
+        })
+        if version and not item["version"]:
+            item["version"] = str(version)
+        if source and source not in str(item["source"]).split(","):
+            item["source"] = f"{item['source']},{source}" if item["source"] else source
+
+    for t in technologies:
+        kind = str(t.get("category") or "").lower()
+        if kind in out:
+            add(kind, t.get("name"), t.get("version"), str(t.get("source") or ""))
+
+    for f in findings:
+        kind = str(f.get("component_type") or "").lower()
+        if kind in out and f.get("component"):
+            add(kind, f.get("component"), f.get("installed_version"), "engine")
+        title = str(f.get("title") or "")
+        cat = str(f.get("category") or "").lower()
+        if cat in ("fingerprint-web-technology", "fingerprint-web-application-framework") \
+                or title.startswith("Fingerprint web technology:"):
+            raw_desc = f.get("description") or ""
+            try:
+                data = json.loads(raw_desc)
+            except (TypeError, ValueError):
+                continue
+            name = data.get("name")
+            versions = data.get("versions") or []
+            version = versions[0] if isinstance(versions, list) and versions else ""
+            cats = " ".join(data.get("categories") or []).lower()
+            if "plugin" in cats:
+                add("plugin", name, version, "wapiti")
+            elif "theme" in cats:
+                add("theme", name, version, "wapiti")
+
+    return (
+        sorted(out["plugin"].values(), key=lambda x: x["name"].lower()),
+        sorted(out["theme"].values(), key=lambda x: x["name"].lower()),
+    )
+
+
+def _engine_finding_counts(findings: List[dict]) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for f in findings:
+        for src in f.get("source_engines") or []:
+            src = str(src)
+            counts[src] = counts.get(src, 0) + 1
+            if ":" in src:
+                base = src.split(":", 1)[0]
+                counts[base] = counts.get(base, 0) + 1
+    return counts
+
+
+def _risk_rank(label: Any) -> int:
+    return {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}.get(
+        str(label or "").strip().lower(), 0)
+
+
+def _coherent_risk(risk: Dict[str, Any], priority_counts: Dict[str, int]) -> Dict[str, Any]:
+    r = dict(risk)
+    highest = "Info"
+    for band in _PRIORITY_BANDS:
+        if priority_counts.get(band, 0) > 0:
+            highest = band.capitalize()
+            break
+    current = str(r.get("label") or "Info")
+    if _risk_rank(highest) > _risk_rank(current):
+        r["label"] = highest
+        if highest == "Critical":
+            r["level"] = "high"
+        elif highest == "High" and str(r.get("level", "")).lower() in ("low", "info", ""):
+            r["level"] = "high"
+        elif highest == "Medium" and str(r.get("level", "")).lower() in ("low", "info", ""):
+            r["level"] = "medium"
+    return r
+
+
+def _scan_config_rows(scan: Dict[str, Any]) -> List[tuple[str, str]]:
+    cfg = scan.get("config") or {}
+    selected = cfg.get("selected") or []
+    excluded = cfg.get("excluded") or []
+    parts: List[str] = []
+    if selected:
+        parts.append("Seleccionados: " + ", ".join(str(x) for x in selected))
+    if excluded:
+        parts.append("Excluidos: " + ", ".join(str(x) for x in excluded))
+    motors = "; ".join(parts) if parts else "Todos los del perfil"
+    return [
+        ("Perfil", str(scan.get("profile") or "-")),
+        ("Autorización confirmada", "Sí" if cfg.get("authorized") is True else "No"),
+        ("Modo Fleet", "Sí" if cfg.get("fleet") is True else "No"),
+        ("Motores seleccionados/excluidos", motors),
+    ]
+
+
+def _fmt_decimal(value: Any, digits: int = 1) -> str:
+    try:
+        return f"{float(value):.{digits}f}".replace(".", ",")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _intel_summary(f: Dict[str, Any]) -> str:
+    ex = f.get("extra") or {}
+    parts: List[str] = []
+    cves = [str(c) for c in (f.get("cve") or []) if str(c).strip()]
+    if cves:
+        parts.append(", ".join(cves))
+    cvss = f.get("cvss")
+    if isinstance(cvss, (int, float)) and not isinstance(cvss, bool):
+        parts.append("CVSS " + _fmt_decimal(cvss, 1))
+    epss = ex.get("epss_score")
+    percentile = ex.get("epss_percentile")
+    if epss is None and isinstance(f.get("epss"), dict):
+        epss = f["epss"].get("score")
+        percentile = percentile if percentile is not None else f["epss"].get("percentile")
+    if isinstance(epss, (int, float)) and not isinstance(epss, bool):
+        text = "EPSS " + _fmt_decimal(epss, 2)
+        if isinstance(percentile, (int, float)) and not isinstance(percentile, bool):
+            text += f" (percentil {round(float(percentile) * 100)})"
+        parts.append(text)
+    kev = ex.get("kev") or f.get("kev") or {}
+    if isinstance(kev, dict) and kev.get("known_exploited"):
+        parts.append("En CISA KEV")
+    if ex.get("exploit_public") or ex.get("public_exploit") or ex.get("exploit_available") \
+            or f.get("exploit_public"):
+        parts.append("Exploit público")
+    return " · ".join(parts)
+
+
+def _evidence_text(f: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for e in f.get("evidence") or []:
+        if not isinstance(e, dict):
+            continue
+        snippet = e.get("body_snippet") or e.get("description") or ""
+        if snippet:
+            parts.append(str(snippet))
+    return "\n".join(parts)
+
+
+def _evidence_cell(f: Dict[str, Any], esc) -> str:
+    text = _evidence_text(f)
+    if not text:
+        return "-"
+    preview, rest = text[:300], text[300:]
+    body = f'<span class="ev-preview">{esc(preview)}</span>'
+    if rest:
+        body += f'<span class="ev-rest">{esc(rest)}</span>'
+    return f'<details><summary>ver evidencia</summary><div class="ev">{body}</div></details>'
+
+
+def _short_label(value: Any, maximum: int = 28) -> str:
+    text = str(value or "")
+    return text if len(text) <= maximum else text[:maximum - 1] + "…"
+
+
+def _render_architecture_svg(arch: Dict[str, Any]) -> str:
+    esc = html.escape
+    rows = arch.get("hosts") or []
+    root_host = str(arch.get("host") or "").strip()
+    groups: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        host = str(row.get("host") or root_host or "target").strip()
+        if not host:
+            continue
+        group = groups.setdefault(host, {"ips": set(), "rows": []})
+        ip = str(row.get("ip") or "").strip()
+        if ip:
+            group["ips"].add(ip)
+        group["rows"].append(row)
+    if not groups:
+        return '<p class="small">Sin datos de arquitectura.</p>'
+
+    order = ([root_host] if root_host in groups else []) + \
+            [h for h in sorted(groups) if h != root_host]
+    networks: Dict[str, Dict[str, Any]] = {}
+    ip_network: Dict[tuple[str, str], str] = {}
+    for host in order:
+        group = groups[host]
+        group["ips"] = sorted(group["ips"])
+        for row in group["rows"]:
+            ip = str(row.get("ip") or "").strip()
+            key = str(row.get("asn") or row.get("asn_name") or "").strip()
+            if key and ip:
+                net = networks.setdefault(key, {
+                    "asn": row.get("asn") or "", "name": row.get("asn_name") or "",
+                    "country": row.get("country") or "", "ips": set(),
+                })
+                net["ips"].add(ip)
+                ip_network[(host, ip)] = key
+    net_order = sorted(networks)
+
+    W = 1100
+    y = 40
+    host_layout: Dict[str, float] = {}
+    ip_layout: List[Dict[str, Any]] = []
+    for host in order:
+        ips = groups[host]["ips"]
+        block_h = max(52, len(ips) * 38 + 12)
+        if ips:
+            for idx, ip in enumerate(ips):
+                ip_layout.append({"host": host, "ip": ip, "y": y + 19 + idx * 38})
+        host_layout[host] = y + block_h / 2
+        y += block_h + 18
+    network_layout: List[Dict[str, Any]] = []
+    for idx, key in enumerate(net_order):
+        network_layout.append({"key": key, "y": 40 + idx * 58, **networks[key]})
+    H = max(y + 16, 40 + len(net_order) * 58 + 48, 300)
+    target_y = sum(host_layout.values()) / len(host_layout) if host_layout else H / 2
+
+    def node(cx: float, cy: float, w: float, h: float, label: str,
+             detail: str, cls: str, kind: str) -> str:
+        return (
+            f'<g class="arch-node {cls}" data-kind="{kind}" data-y="{cy:.1f}">'
+            f'<rect x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" width="{w}" height="{h}" rx="8"/>'
+            f'<text x="{cx:.1f}" y="{cy - (2 if detail else -3):.1f}" class="arch-label">{esc(label)}</text>'
+            + (f'<text x="{cx:.1f}" y="{cy + 13:.1f}" class="arch-detail">{esc(detail)}</text>' if detail else "")
+            + '</g>'
+        )
+
+    def link(x1: float, y1: float, x2: float, y2: float, cls: str = "") -> str:
+        c = max(35, (x2 - x1) * 0.42)
+        return (f'<path class="arch-link {cls}" d="M {x1:.1f} {y1:.1f} '
+                f'C {x1 + c:.1f} {y1:.1f}, {x2 - c:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"/>')
+
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
+           f'width="100%" role="img" aria-label="Arquitectura DNS IP ASN">',
+           '<style>.arch-link{fill:none;stroke:#40545e;stroke-width:1.2;opacity:.75}'
+           '.arch-node rect{fill:#15221f;stroke:#40836b;stroke-width:1.2}'
+           '.arch-node.arch-target rect{fill:#142a21;stroke:#1fae6d;stroke-width:2}'
+           '.arch-node.arch-network rect{fill:#182338;stroke:#6489bd}'
+           '.arch-label{font:700 10px Arial,Helvetica,sans-serif;fill:#e7ecec;text-anchor:middle}'
+           '.arch-detail{font:9px Arial,Helvetica,sans-serif;fill:#9cb0b5;text-anchor:middle}'
+           '.arch-caption{font:10px Arial,Helvetica,sans-serif;fill:#9cb0b5}</style>']
+    for host, hy in host_layout.items():
+        svg.append(link(180, target_y, 260, hy))
+        for ipnode in [n for n in ip_layout if n["host"] == host]:
+            svg.append(link(440, hy, 565, ipnode["y"]))
+            net_key = ip_network.get((host, ipnode["ip"]))
+            net_y = next((n["y"] for n in network_layout if n["key"] == net_key), None)
+            if net_y is not None:
+                svg.append(link(735, ipnode["y"], 820, net_y, "network"))
+    svg.append(node(100, target_y, 160, 52, _short_label(root_host, 24), "TARGET", "arch-target", "target"))
+    for host, hy in host_layout.items():
+        svg.append(node(350, hy, 180, 38, _short_label(host, 27), "DNS / host", "arch-host", "host"))
+    for ipnode in ip_layout:
+        svg.append(node(650, ipnode["y"], 170, 32, _short_label(ipnode["ip"], 24), "", "arch-ip", "ip"))
+    for net in network_layout:
+        label = _short_label(net.get("asn") or net.get("name") or net["key"], 24)
+        detail = " · ".join(x for x in (net.get("name"), net.get("country")) if x)
+        svg.append(node(930, net["y"], 220, 42, label, _short_label(detail, 30), "arch-network", "network"))
+    svg.append(f'<text x="20" y="{H - 10}" class="arch-caption">DNS → IP → ASN / red</text>')
+    svg.append('</svg>')
+    return "".join(svg)
+
+
+def _render_architecture(arch: Dict[str, Any], esc) -> str:
+    if not arch:
+        return '<h2>Arquitectura</h2><p class="small">Sin datos de arquitectura.</p>'
+    rollup = arch.get("rollup") or {}
+    countries = rollup.get("countries") or {}
+    networks = rollup.get("networks") or {}
+    country_rows = "".join(
+        f"<tr><td>{esc(str(code))}</td><td>{int(count)}</td></tr>"
+        for code, count in sorted(countries.items())
+    ) or '<tr><td colspan="2">Sin datos</td></tr>'
+    network_rows = "".join(
+        "<tr>"
+        f"<td>{esc(str(info.get('asn') or key))}</td>"
+        f"<td>{esc(str(info.get('name') or '-'))}</td>"
+        f"<td>{esc(str(info.get('country') or '-'))}</td>"
+        f"<td>{int(info.get('count') or 0)}</td>"
+        "</tr>"
+        for key, info in sorted(networks.items(), key=lambda kv: str(kv[0]))
+    ) or '<tr><td colspan="4">Sin datos</td></tr>'
+    return (
+        '<h2>Arquitectura</h2>'
+        '<div class="arch-grid">'
+        '<div><h3>Países / ubicaciones</h3>'
+        '<table><tr><th>País</th><th>Hosts</th></tr>'
+        f'{country_rows}</table></div>'
+        '<div><h3>Hosting / ASN</h3>'
+        '<table><tr><th>ASN</th><th>Proveedor</th><th>País</th><th>Hosts</th></tr>'
+        f'{network_rows}</table></div>'
+        '</div>'
+        '<h3>Grafo DNS → IP → ASN</h3>'
+        f'<div class="arch-graph">{_render_architecture_svg(arch)}</div>'
+    )
+
+
 def render_html(report: Dict[str, Any]) -> str:
     s = report["scan"]
     t = report["target"] or {}
     r = report["risk"]
-    counts = r["counts"]
+    counts = report.get("priority_counts") or _priority_counts(report["findings"])
     esc = html.escape
 
     findings_rows = []
     for f in report["findings"]:
-        sev = f["severity"]
-        evidence = ""
-        for e in f.get("evidence", [])[:3]:
-            snip = esc((e.get("body_snippet") or e.get("description") or "")[:300])
-            evidence += f'<div class="ev"><b>{esc(e.get("type", ""))}:</b> {snip}</div>'
-        cves = ", ".join(f"<a href='https://nvd.nist.gov/vuln/detail/{esc(c)}'>{esc(c)}</a>"
-                         for c in f.get("cve", [])) or "-"
-        ex = f.get("extra") or {}
-        kev = ex.get("kev") or {}
-        epss = ex.get("epss_score")
-        if kev.get("known_exploited"):
-            priority_reason = "CISA KEV: exploited in the wild"
-        elif f.get("cve") and (epss is None or f.get("cvss") is None):
-            priority_reason = f"EPSS or CVSS missing; severity fallback ({sev})"
-        elif f.get("cve"):
-            epss_text = f"{float(epss)*100:.2f}%" if epss is not None else "n/a"
-            cvss_text = str(f.get("cvss")) if f.get("cvss") is not None else "n/a"
-            priority_reason = f"EPSS {epss_text}; CVSS {cvss_text}/10"
-        else:
-            priority_reason = f"Severity fallback ({sev}; no CVE)"
-        priority = (f"<span class='badge badge-{esc(str(f.get('priority_band', 'INFO')).lower())}'>"
-                    f"{esc(f.get('priority_band', 'INFO'))}</span> "
-                    f"<b>{f.get('priority_score', 0)}</b>"
-                    f"<div class='fdesc'>{esc(priority_reason)}</div>")
-        ex_badges = []
-        if ex.get("kev", {}).get("known_exploited"):
-            ex_badges.append("<span class='badge badge-critical' title='CISA KEV: exploited in the wild'>KEV</span>")
-        if isinstance(ex.get("epss_score"), (int, float)):
-            cls = "badge-high" if ex["epss_score"] >= 0.5 else \
-                  "badge-medium" if ex["epss_score"] >= 0.03 else "badge-info"
-            ex_badges.append(f"<span class='{cls}' title='EPSS percentile "
-                             f"{float(ex.get('epss_percentile') or 0)*100:.1f}%'>EPSS "
-                             f"{ex['epss_score']*100:.1f}%</span>")
-        exploit = " ".join(ex_badges) or "-"
-        findings_rows.append(f"""
-        <tr class="sev-{sev}">
-          <td>{priority}</td>
-          <td><span class="badge badge-{sev}">{sev.upper()}</span></td>
-          <td><b>{esc(f['title'])}</b><div class="fdesc">{esc(f.get('description') or '')[:200]}</div></td>
-          <td>{esc(f.get('status', 'detected'))}</td>
-          <td>{esc(f.get('confidence', 'low'))}</td>
-          <td>{esc(f.get('component') or '-')} {esc(f.get('installed_version') or '')}</td>
-          <td>{cves}</td>
-          <td>{exploit}</td>
-          <td>{evidence}</td>
-          <td>{f.get('cvss') if f.get('cvss') is not None else '-'}</td>
-        </tr>""")
+        band = str(f.get("priority_band") or "INFO").strip().lower()
+        if band not in _PRIORITY_BANDS:
+            band = "info"
+        priority = (
+            f'<span class="badge badge-{esc(band)}">{esc(band.upper())}</span> '
+            f'<b>{esc(str(f.get("priority_score", 0)))}</b>'
+        )
+        title = esc(f.get("title") or "")
+        description = esc(str(f.get("description") or "")[:200])
+        intel = _intel_summary(f)
+        finding_cell = f'<b>{title}</b>'
+        if description:
+            finding_cell += f'<div class="fdesc">{description}</div>'
+        if intel:
+            finding_cell += f'<div class="intel">{esc(intel)}</div>'
+        component = esc(f.get("component") or "-")
+        if f.get("installed_version"):
+            component += " " + esc(str(f.get("installed_version")))
+        findings_rows.append(
+            f'<tr class="sev-{esc(str(f.get("severity") or "info"))}">'
+            f'<td>{priority}</td>'
+            f'<td>{finding_cell}</td>'
+            f'<td>{esc(f.get("status", "detected"))}</td>'
+            f'<td>{esc(f.get("confidence", "low"))}</td>'
+            f'<td>{component}</td>'
+            f'<td class="ev-cell">{_evidence_cell(f, esc)}</td>'
+            '</tr>'
+        )
+    findings_rows = "\n".join(findings_rows)
 
     plugins_rows = "".join(
-        f"<tr><td>{esc(p['name'])}</td><td>{esc(p.get('version') or '-')}</td></tr>"
+        f'<tr><td>{esc(p["name"])}</td><td>{esc(p.get("version") or "-")}</td></tr>'
         for p in report["plugins"]) or "<tr><td colspan=2>None detected</td></tr>"
     themes_rows = "".join(
-        f"<tr><td>{esc(th['name'])}</td><td>{esc(th.get('version') or '-')}</td></tr>"
+        f'<tr><td>{esc(th["name"])}</td><td>{esc(th.get("version") or "-")}</td></tr>'
         for th in report["themes"]) or "<tr><td colspan=2>None detected</td></tr>"
     tech_rows = "".join(
-        f"<tr><td>{esc(x['name'])}</td><td>{esc(x.get('version') or '-')}</td>"
-        f"<td>{esc(x['category'])}</td><td>{esc(x.get('confidence'))}</td>"
-        f"<td>{esc(x.get('source'))}</td></tr>" for x in report["technologies"]) \
+        f'<tr><td>{esc(x["name"])}</td><td>{esc(x.get("version") or "-")}</td>'
+        f'<td>{esc(x["category"])}</td><td>{esc(str(x.get("confidence")))}</td>'
+        f'<td>{esc(str(x.get("source")))}</td></tr>' for x in report["technologies"]) \
         or "<tr><td colspan=5>None detected</td></tr>"
-    engine_rows = "".join(
-        f"<tr><td>{esc(e['engine'])}</td><td><span class='st-{esc(e['state'])}'>{esc(e['state'])}</span></td>"
-        f"<td>{e.get('duration') if e.get('duration') is not None else '-'}</td>"
-        f"<td>{e.get('findings', 0)}</td>"
-        f"<td>{esc(e.get('summary') or '')[:80]}</td></tr>" for e in report["engines"]) \
-        or "<tr><td colspan=5>No engines ran</td></tr>"
 
+    engine_rows = []
+    for e in report["engines"]:
+        duration = e.get("duration")
+        duration_text = f"{float(duration):.1f}s" if isinstance(duration, (int, float)) else "-"
+        state = str(e.get("state") or "")
+        engine_rows.append(
+            f'<tr><td>{esc(e["engine"])}</td><td><span class="st-{esc(state)}">{esc(state)}</span></td>'
+            f'<td>{duration_text}</td><td>{int(e.get("findings") or 0)}</td>'
+            f'<td>{esc(str(e.get("summary") or "")[:80])}</td></tr>'
+        )
+    engine_rows = "".join(engine_rows) or "<tr><td colspan=5>No engines ran</td></tr>"
+
+    config_rows = "".join(
+        f'<tr><th>{esc(label)}</th><td>{esc(value)}</td></tr>'
+        for label, value in _scan_config_rows(s)
+    )
     security_score_rows = "".join(
         "<tr>"
         f"<td>{esc(str(row.get('source') or '-'))}</td>"
@@ -441,20 +766,21 @@ def render_html(report: Dict[str, Any]) -> str:
         for row in (report.get("external_security_score_sources") or [])
         if row.get("status") != "ok"
     )
-
     endpoint_rows = "".join(
         f"<tr><td>{esc(e['url'])}</td><td>{esc(e.get('method') or 'GET')}</td>"
         f"<td>{e.get('status_code') if e.get('status_code') is not None else '-'}</td>"
         f"<td>{esc(e.get('engine') or '')}</td></tr>" for e in report["endpoints"][:200]) \
         or "<tr><td colspan=4>None</td></tr>"
-
+    architecture_html = _render_architecture(report.get("architecture") or {}, esc)
+    wp_version = report.get("wordpress_version") or _wordpress_version(report["technologies"], t)
     now_iso = report["generated_at_iso"]
+
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WP Sentinel Pro by Pentware - Security Report - {esc(s.get('target', ''))}</title>
+<title>WP Sentinel Pro by Pentware - Security Report - {esc(str(s.get('target', '')))}</title>
 <style>
 :root {{ --bg:#0A0D0E; --panel:#141C20; --panel2:#10161A; --line:#394349; --txt:#E7ECEC; --mut:#8BA8AA;
   --accent:#1FAE6D; --crit:#ff3b57; --high:#ff9f43; --med:#ffd166; --low:#4dd0e1; --info:#8BA8AA; }}
@@ -480,8 +806,15 @@ th {{ background:#10161A; color:#C9D3D3; font-size:12px; text-transform:uppercas
 .badge-medium {{ background:var(--med); }} .badge-low {{ background:var(--low); }}
 .badge-info {{ background:var(--info); }}
 .fdesc {{ color:var(--mut); font-size:12px; margin-top:4px; }}
-.ev {{ background:#10161A; border-left:3px solid var(--accent); padding:6px 10px; margin:4px 0; font-size:12px; border-radius:4px; word-break:break-all; }}
+.intel {{ color:var(--txt); font-size:12px; margin-top:5px; }}
+.ev-cell {{ min-width:240px; max-width:420px; word-break:break-word; }}
+.ev {{ background:#10161A; border-left:3px solid var(--accent); padding:6px 10px; margin:4px 0; font-size:12px; border-radius:4px; word-break:break-word; }}
+.ev-rest {{ display:block; margin-top:4px; color:var(--mut); }}
+details summary {{ cursor:pointer; color:var(--accent); }}
+.arch-grid {{ display:grid; grid-template-columns:1fr 1.4fr; gap:16px; }}
+.arch-graph {{ background:#10161a; border:1px solid var(--line); border-radius:8px; padding:8px; overflow-x:auto; }}
 .st-completed {{ color:#1FAE6D; }} .st-running {{ color:#ffd166; }} .st-not_installed,.st-failed {{ color:var(--crit); }}
+.st-partial {{ color:#ffd166; }} .st-skipped {{ color:var(--mut); }}
 a {{ color:#1FAE6D; }}
 code {{ background:#10161A; padding:1px 5px; border-radius:4px; }}
 section {{ margin-top:8px; }}
@@ -492,28 +825,28 @@ section {{ margin-top:8px; }}
 <header>
   <h1>WP Sentinel Pro by Pentware - Security Assessment Report</h1>
   <div class="meta">
-    Target: <b>{esc(s.get('target', '?'))}</b> &middot; Profile: {esc(s.get('profile', '?'))}
-    &middot; Status: {esc(s.get('status', '?'))} &middot; Generated: {now_iso}
+    Target: <b>{esc(str(s.get('target', '?')))}</b> &middot; Profile: {esc(str(s.get('profile', '?')))}
+    &middot; Status: {esc(str(s.get('status', '?')))} &middot; Generated: {esc(now_iso)}
   </div>
-  <div class="meta">Authorized scope: <b>{esc(t.get('host') or '?')}</b>
-    &middot; IP: {esc(t.get('ip') or '-')} &middot; WordPress: {esc(str(t.get('is_wordpress')))}</div>
+  <div class="meta">Authorized scope: <b>{esc(str(t.get('host') or '?'))}</b>
+    &middot; IP: {esc(str(t.get('ip') or '-'))} &middot; WordPress: <b>{esc(wp_version)}</b></div>
 </header>
 
 <h2>Executive Summary</h2>
-<p>Scan of <b>{esc(s.get('target', '?'))}</b> with profile <b>{esc(s.get('profile', '?'))}</b>
-completed with status <b>{esc(s.get('status', '?'))}</b>. Overall risk:
-<b>{esc(r.get('label'))}</b> (score {r.get('score')}).</p>
+<p>Scan of <b>{esc(str(s.get('target', '?')))}</b> with profile <b>{esc(str(s.get('profile', '?')))}</b>
+completed with status <b>{esc(str(s.get('status', '?')))}</b>. Overall risk:
+<b>{esc(str(r.get('label')))}</b> (score {esc(str(r.get('score'))) }).</p>
 <div class="cards">
-  <div class="card"><div class="num num-crit">{counts['critical']}</div><div class="lbl">Critical</div></div>
-  <div class="card"><div class="num num-high">{counts['high']}</div><div class="lbl">High</div></div>
-  <div class="card"><div class="num num-med">{counts['medium']}</div><div class="lbl">Medium</div></div>
-  <div class="card"><div class="num num-low">{counts['low']}</div><div class="lbl">Low</div></div>
-  <div class="card"><div class="num num-info">{counts['info']}</div><div class="lbl">Info</div></div>
-  <div class="card"><div class="num">{len(report['findings'])}</div><div class="lbl">Total</div></div>
+  <div class="card"><div class="num num-crit" id="count-critical">{counts['critical']}</div><div class="lbl">Critical</div></div>
+  <div class="card"><div class="num num-high" id="count-high">{counts['high']}</div><div class="lbl">High</div></div>
+  <div class="card"><div class="num num-med" id="count-medium">{counts['medium']}</div><div class="lbl">Medium</div></div>
+  <div class="card"><div class="num num-low" id="count-low">{counts['low']}</div><div class="lbl">Low</div></div>
+  <div class="card"><div class="num num-info" id="count-info">{counts['info']}</div><div class="lbl">Info</div></div>
+  <div class="card"><div class="num" id="count-total">{len(report['findings'])}</div><div class="lbl">Total</div></div>
 </div>
 
 <h2>Scan Configuration</h2>
-<pre><code>{esc(json.dumps(report['config'], indent=2, default=str))}</code></pre>
+<table class="config-table">{config_rows}</table>
 
 <h2>Technology Stack</h2>
 <table><tr><th>Technology</th><th>Version</th><th>Category</th><th>Confidence</th><th>Source</th></tr>
@@ -524,6 +857,8 @@ completed with status <b>{esc(s.get('status', '?'))}</b>. Overall risk:
 
 <h2>Themes</h2>
 <table><tr><th>Theme</th><th>Version</th></tr>{themes_rows}</table>
+
+{architecture_html}
 
 <section id="external-security-scores">
 <h2>External security scoring (reference only; not findings)</h2>
@@ -536,16 +871,16 @@ completed with status <b>{esc(s.get('status', '?'))}</b>. Overall risk:
 
 <h2>Vulnerabilities ({len(report['findings'])})</h2>
 <p>{esc(report['priority_rule'])}</p>
-<table>
-<tr><th>Priority</th><th>Severity</th><th>Finding</th><th>Status</th><th>Confidence</th><th>Component</th><th>CVE</th><th>Exploit</th><th>Evidence</th><th>CVSS</th></tr>
+<table class="findings-table">
+<tr><th>PRIORIDAD</th><th>HALLAZGO</th><th>ESTADO</th><th>CONFIANZA</th><th>COMPONENTE</th><th>EVIDENCIA</th></tr>
 {findings_rows}
 </table>
 
 <h2>Confirmed Vulnerabilities ({len(report['confirmed'])})</h2>
-<ul>{''.join(f"<li>{esc(f['severity'].upper())} - {esc(f['title'])}</li>" for f in report['confirmed']) or '<li>None</li>'}</ul>
+<ul>{''.join(f"<li>{esc(str(f['severity']).upper())} - {esc(str(f['title']))}</li>" for f in report['confirmed']) or '<li>None</li>'}</ul>
 
 <h2>Potential (suspected) Vulnerabilities ({len(report['suspected'])})</h2>
-<ul>{''.join(f"<li>{esc(f['severity'].upper())} - {esc(f['title'])}</li>" for f in report['suspected']) or '<li>None</li>'}</ul>
+<ul>{''.join(f"<li>{esc(str(f['severity']).upper())} - {esc(str(f['title']))}</li>" for f in report['suspected']) or '<li>None</li>'}</ul>
 
 <h2>Endpoints ({len(report['endpoints'])})</h2>
 <table><tr><th>URL</th><th>Method</th><th>Status</th><th>Engine</th></tr>{endpoint_rows}</table>

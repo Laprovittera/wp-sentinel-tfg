@@ -35,10 +35,12 @@ class HttpxEngine(BaseEngine):
     def build_command(self, ctx: ScanContext) -> Optional[List[str]]:
         cfg = get_config()
         out_file = Path(cfg.work_dir) / ctx.scan_id / "httpx.jsonl"
+        target_file = Path(cfg.work_dir) / ctx.scan_id / "httpx-targets.txt"
         out_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_text(ctx.target.base_url + "\n", encoding="utf-8")
         args = [
             self.command,
-            "-u", ctx.target.base_url,
+            "-l", str(target_file),
             "-json", "-o", str(out_file),
             "-silent",
             "-status-code",
