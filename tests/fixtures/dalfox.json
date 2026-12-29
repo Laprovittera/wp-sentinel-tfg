@@ -1,0 +1,16 @@
+{
+  "code": {"code": 1, "message": "Found reflected XSS"},
+  "results": [
+    {
+      "url": "http://example.test/?q=test",
+      "method": "GET",
+      "param": "q",
+      "payload": "<script>alert(1)</script>",
+      "data": "Reflected XSS",
+      "cwe": "CWE-79",
+      "confidence": "certain",
+      "message": "Reflected XSS Found",
+      "poc": "http://example.test/?q=%3Cscript%3Ealert(1)%3C/script%3E"
+    }
+  ]
+}

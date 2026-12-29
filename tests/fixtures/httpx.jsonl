@@ -1,0 +1,2 @@
+{"timestamp":"2025-05-01T10:00:00Z","url":"http://example.test","status_code":200,"title":"Example Test","webserver":"nginx","content_type":"text/html","tech":["WordPress","PHP"],"ip":"93.184.216.34","cdn_name":"","final_url":"http://example.test"}
+{"timestamp":"2025-05-01T10:00:01Z","url":"https://example.test","status_code":200,"title":"Example Test","webserver":"nginx","content_type":"text/html","tech":["WordPress","PHP","Elementor"],"ip":"93.184.216.34","cdn_name":"Cloudflare","final_url":"https://example.test"}

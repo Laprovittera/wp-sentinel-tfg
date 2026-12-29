@@ -1,0 +1,6 @@
+{"config":{"url":"http://example.test/FUZZ"},"results":[
+{"url":"http://example.test/wp-login.php","status":200,"content_length":4020,"content_type":"text/html","duration":85043291,"result":{"FUZZ":"wp-login.php"}},
+{"url":"http://example.test/readme.html","status":200,"content_length":7220,"content_type":"text/html","duration":82110433,"result":{"FUZZ":"readme.html"}},
+{"url":"http://example.test/wp-content","status":301,"content_length":0,"content_type":null,"duration":79001222,"redirectlocation":"http://example.test/wp-content/","result":{"FUZZ":"wp-content"}},
+{"url":"http://example.test/xmlrpc.php","status":405,"content_length":42,"content_type":"text/html","duration":79931100,"result":{"FUZZ":"xmlrpc.php"}}
+]}

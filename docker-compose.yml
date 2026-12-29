@@ -1,0 +1,18 @@
+services:
+  wpsentinel:
+    build: .
+    image: pentware/wpsentinel-pro:2.0.0
+    container_name: wpsentinel-pro
+    ports:
+      - "8000:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - WPSCAN_API_TOKEN=${WPSCAN_API_TOKEN:-}
+      - PATCHSTACK_API_TOKEN=${PATCHSTACK_API_TOKEN:-}
+      - NVD_API_KEY=${NVD_API_KEY:-}
+    volumes:
+      - ./data:/opt/wpsentinel/data
+      - ./reports:/opt/wpsentinel/reports
+      - ./logs:/opt/wpsentinel/logs
+    restart: unless-stopped

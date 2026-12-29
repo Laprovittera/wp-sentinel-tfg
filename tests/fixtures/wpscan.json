@@ -1,0 +1,96 @@
+{
+  "version": "3.8.25",
+  "last_updated": "2025-05-01T00:00:00.000Z",
+  "start_time": 1710000000,
+  "version": {
+    "number": "6.4.2",
+    "release_date": "2024-01-09",
+    "status": "outdated",
+    "latest_version": "6.5.5",
+    "last_updated": "2024-06-25",
+    "vulnerabilities": [
+      {
+        "id": "3671",
+        "title": "WordPress Core <= 6.4.2 - Unauthenticated Post Author Enumeration",
+        "created_at": "2023-09-20T08:00:00.000Z",
+        "updated_at": "2024-01-01T00:00:00.000Z",
+        "references": {
+          "url": [
+            "https://wpscan.com/vulnerability/3671",
+            "https://nvd.nist.gov/vuln/detail/CVE-2023-3905"
+          ],
+          "cve": ["CVE-2023-3905"]
+        },
+        "cvss": {
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+          "base_score": 5.3
+        }
+      }
+    ]
+  },
+  "interesting_findings": [
+    {
+      "type": "wp-xml-rpc",
+      "to_s": "XML-RPC seems to be enabled: http://example.test/xmlrpc.php",
+      "found_by": "Direct Access"
+    }
+  ],
+  "main_theme": {
+    "slug": "twentytwentyfour",
+    "location": "http://example.test/wp-content/themes/twentytwentyfour",
+    "version": "1.1"
+  },
+  "plugins": {
+    "contact-form-7": {
+      "slug": "contact-form-7",
+      "location": "http://example.test/wp-content/plugins/contact-form-7",
+      "version": "5.9.3",
+      "latest_version": "5.9.6",
+      "last_updated": "2024-04-01",
+      "outdated": true,
+      "vulnerabilities": [
+        {
+          "id": "3725",
+          "title": "Contact Form 7 < 5.9.4 - Arbitrary File Upload",
+          "created_at": "2024-03-18T00:00:00.000Z",
+          "updated_at": "2024-04-01T00:00:00.000Z",
+          "references": {
+            "url": [
+              "https://wpscan.com/vulnerability/3725",
+              "https://nvd.nist.gov/vuln/detail/CVE-2024-23643"
+            ],
+            "cve": ["CVE-2024-23643"]
+          },
+          "cvss": {
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "base_score": 9.8
+          }
+        }
+      ]
+    }
+  },
+  "themes": {},
+  "users": [
+    {
+      "id": 1,
+      "login": "admin",
+      "slug": "admin",
+      "role": "administrator",
+      "url": "http://example.test/author/admin/"
+    }
+  ],
+  "config_backups": [
+    {
+      "url": "http://example.test/wp-config.php.bak",
+      "found_by": "Direct Access",
+      "confidence": 100
+    }
+  ],
+  "db_exports": [],
+  "medias": {},
+  "wp_upload_dir": {
+    "basedir": "http://example.test/wp-content/uploads/",
+    "path": "/wp-content/uploads/",
+    "url": "http://example.test/wp-content/uploads/"
+  }
+}

@@ -1,0 +1,12 @@
+[
+  {
+    "target": "http://example.test",
+    "http_status": 200,
+    "plugins": {
+      "WordPress": {"version": ["6.4.2"], "string": ["WordPress"], "certainty": [100]},
+      "nginx": {"version": [], "string": [], "certainty": [100]},
+      "PHP": {"version": ["8.2.0"], "string": [], "certainty": [100]},
+      "Elementor": {"version": ["3.20.0"], "string": [], "certainty": [75]}
+    }
+  }
+]
