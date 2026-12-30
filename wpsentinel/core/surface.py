@@ -328,6 +328,74 @@ def _asn_for(ip: str) -> Dict[str, Any]:
     return info
 
 
+_COUNTRY_NAME_FALLBACK = {
+    "united states": "US", "lithuania": "LT", "chile": "CL",
+    "united kingdom": "GB", "germany": "DE", "france": "FR",
+    "spain": "ES", "argentina": "AR", "brazil": "BR",
+}
+
+
+def _country_code_from_address(label: str) -> str:
+    text = str(label or "")
+    m = re.search(r"\b([A-Z]{2})-\d{3,}\b", text.upper())
+    if m:
+        return m.group(1)
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    name = lines[-1].lower() if lines else ""
+    if name in _COUNTRY_NAME_FALLBACK:
+        return _COUNTRY_NAME_FALLBACK[name]
+    try:
+        from babel import Locale
+        for code, territory in Locale("en", "US").territories.items():
+            if str(territory).lower() == name:
+                return str(code)
+    except Exception:
+        pass
+    return ""
+
+
+def _asn_registry_country(asn: str) -> str:
+    """Best-effort ASN registration country via ARIN RDAP (cached)."""
+    asn = str(asn or "").strip().upper()
+    if not asn:
+        return ""
+    key = "asn-country:" + asn
+    if key in _DNS_CACHE:
+        return str(_DNS_CACHE[key])
+    country = ""
+    m = re.fullmatch(r"AS(\d+)", asn)
+    if m:
+        try:
+            import httpx
+            r = httpx.get(f"https://rdap.arin.net/registry/autnum/{m.group(1)}",
+                          timeout=4, follow_redirects=True,
+                          headers={"Accept": "application/rdap+json",
+                                   "User-Agent": "wpsentinel-pro"})
+            if r.status_code == 200:
+                data = r.json()
+                labels: List[str] = []
+                def walk(entities: Any) -> None:
+                    for ent in entities or []:
+                        vcard = ent.get("vcardArray") if isinstance(ent, dict) else None
+                        if isinstance(vcard, list) and len(vcard) > 1:
+                            for item in vcard[1]:
+                                if isinstance(item, list) and item and item[0] == "adr":
+                                    params = item[1] if len(item) > 1 and isinstance(item[1], dict) else {}
+                                    if params.get("label"):
+                                        labels.append(str(params["label"]))
+                        if isinstance(ent, dict):
+                            walk(ent.get("entities"))
+                walk(data.get("entities"))
+                for label in labels:
+                    country = _country_code_from_address(label)
+                    if country:
+                        break
+        except Exception:
+            pass
+    _DNS_CACHE[key] = country
+    return country
+
+
 def _scan_work_dir(db, scan_id: str) -> Path:
     from ..config import get_config
     base = get_config().work_dir / scan_id
@@ -461,13 +529,15 @@ def build_dnsdumpster(scan_id: str, db) -> Dict[str, Any]:
             ur = _asn_for(ip) if budget_ok else {}
             rev = dns_rev.get(ip) or (_resolve_ptr(ip) if budget_ok else "")
             key = f"{h}:{ip}"
+            asn_code = ur.get("asn") or ""
             row = {
                 "host": h,
                 "ip": ip,
                 "rev_ip": rev,
-                "asn": ur.get("asn") or "",
+                "asn": asn_code,
                 "asn_name": ur.get("asn_name") or "",
                 "country": ur.get("country") or "",
+                "asn_country": _asn_registry_country(asn_code) if (budget_ok and asn_code) else "",
                 "alive": (target.get("reachable") if h == host
                           else sub_info.get("alive")),
                 "sources": sub_info.get("sources") or [],
@@ -532,13 +602,20 @@ def build_dnsdumpster(scan_id: str, db) -> Dict[str, Any]:
     network_count: Dict[str, Dict[str, Any]] = {}
     service_count: Dict[str, int] = defaultdict(int)
     for row in a_records:
-        if row.get("country"):
-            country_count[row["country"]] += 1
-        net = (row.get("asn") or row.get("asn_name") or "").strip()
-        if net:
-            network_count.setdefault(net, {"count": 0, "country": row.get("country"),
-                                          "asn": row.get("asn"), "name": row.get("asn_name")})
-            network_count[net]["count"] += 1
+        # Países: IP geolocation of each host/IP row. Always count the row so
+        # the country totals close against summary.hosts.
+        country = str(row.get("country") or "").strip().upper() or "Desconocido"
+        country_count[country] += 1
+        # Hosting/ASN: registration country of the ASN (not IP geolocation).
+        # Keep a bucket for rows without ASN so this total closes too.
+        net = (row.get("asn") or row.get("asn_name") or "").strip() or "Sin ASN"
+        network_count.setdefault(net, {
+            "count": 0,
+            "country": (row.get("asn_country") or "Desconocido") if net != "Sin ASN" else "Desconocido",
+            "asn": row.get("asn") or "",
+            "name": row.get("asn_name") or "",
+        })
+        network_count[net]["count"] += 1
         for s in row.get("services") or []:
             svname = s.get("product") or s.get("service") or ""
             if svname:
@@ -557,6 +634,7 @@ def build_dnsdumpster(scan_id: str, db) -> Dict[str, Any]:
             "countries": dict(country_count),
             "networks": network_count,
             "services": dict(service_count),
+            "total_hosts": len(a_records),
         },
         "tech_groups": arch.get("tech_groups", {}),
         "ports": arch.get("ports", []),

@@ -149,7 +149,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         f"- **Profile**: {s.get('profile', '?')}",
         f"- **Status**: {s.get('status', '?')}",
         f"- **Generated**: {report['generated_at_iso']}",
-        f"- **Risk level**: **{r.get('label', 'Info')}** (score {r.get('score', 0)})",
+        f"- **Risk level**: **{r.get('label', 'Info')}**",
         f"- **Priority rule**: {report['priority_rule']}",
         "",
         "## Executive Summary",
@@ -558,6 +558,7 @@ def _render_architecture_svg(arch: Dict[str, Any]) -> str:
             [h for h in sorted(groups) if h != root_host]
     networks: Dict[str, Dict[str, Any]] = {}
     ip_network: Dict[tuple[str, str], str] = {}
+    rollup_networks = (arch.get("rollup") or {}).get("networks") or {}
     for host in order:
         group = groups[host]
         group["ips"] = sorted(group["ips"])
@@ -565,9 +566,12 @@ def _render_architecture_svg(arch: Dict[str, Any]) -> str:
             ip = str(row.get("ip") or "").strip()
             key = str(row.get("asn") or row.get("asn_name") or "").strip()
             if key and ip:
+                net_country = (row.get("asn_country")
+                               or (rollup_networks.get(key) or {}).get("country")
+                               or "")
                 net = networks.setdefault(key, {
                     "asn": row.get("asn") or "", "name": row.get("asn_name") or "",
-                    "country": row.get("country") or "", "ips": set(),
+                    "country": net_country, "ips": set(),
                 })
                 net["ips"].add(ip)
                 ip_network[(host, ip)] = key
@@ -579,42 +583,44 @@ def _render_architecture_svg(arch: Dict[str, Any]) -> str:
     ip_layout: List[Dict[str, Any]] = []
     for host in order:
         ips = groups[host]["ips"]
-        block_h = max(52, len(ips) * 38 + 12)
+        block_h = max(60, len(ips) * 42 + 12)
         if ips:
             for idx, ip in enumerate(ips):
-                ip_layout.append({"host": host, "ip": ip, "y": y + 19 + idx * 38})
+                ip_layout.append({"host": host, "ip": ip, "y": y + 21 + idx * 42})
         host_layout[host] = y + block_h / 2
         y += block_h + 18
     network_layout: List[Dict[str, Any]] = []
     for idx, key in enumerate(net_order):
-        network_layout.append({"key": key, "y": 40 + idx * 58, **networks[key]})
-    H = max(y + 16, 40 + len(net_order) * 58 + 48, 300)
+        network_layout.append({"key": key, "y": 54 + idx * 66, **networks[key]})
+    H = max(y + 30, 54 + len(net_order) * 66 + 64, 340)
     target_y = sum(host_layout.values()) / len(host_layout) if host_layout else H / 2
 
     def node(cx: float, cy: float, w: float, h: float, label: str,
              detail: str, cls: str, kind: str) -> str:
+        label_y = cy - 4 if detail else cy + 3
         return (
             f'<g class="arch-node {cls}" data-kind="{kind}" data-y="{cy:.1f}">'
             f'<rect x="{cx - w / 2:.1f}" y="{cy - h / 2:.1f}" width="{w}" height="{h}" rx="8"/>'
-            f'<text x="{cx:.1f}" y="{cy - (2 if detail else -3):.1f}" class="arch-label">{esc(label)}</text>'
-            + (f'<text x="{cx:.1f}" y="{cy + 13:.1f}" class="arch-detail">{esc(detail)}</text>' if detail else "")
+            f'<text x="{cx:.1f}" y="{label_y:.1f}" class="arch-label" fill="#E7ECEC" font-size="10">{esc(label)}</text>'
+            + (f'<text x="{cx:.1f}" y="{cy + 12:.1f}" class="arch-detail" fill="#8BA8AA" font-size="9">{esc(detail)}</text>' if detail else "")
             + '</g>'
         )
 
     def link(x1: float, y1: float, x2: float, y2: float, cls: str = "") -> str:
         c = max(35, (x2 - x1) * 0.42)
-        return (f'<path class="arch-link {cls}" d="M {x1:.1f} {y1:.1f} '
-                f'C {x1 + c:.1f} {y1:.1f}, {x2 - c:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"/>')
+        return (f'<path class="arch-link {cls}" fill="none" stroke="#3b4a52" stroke-width="1.2" '
+                f'd="M {x1:.1f} {y1:.1f} C {x1 + c:.1f} {y1:.1f}, '
+                f'{x2 - c:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"/>')
 
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
            f'width="100%" role="img" aria-label="Arquitectura DNS IP ASN">',
-           '<style>.arch-link{fill:none;stroke:#40545e;stroke-width:1.2;opacity:.75}'
+           '<style>.arch-link{fill:none;stroke:#3b4a52;stroke-width:1.2;opacity:.75}'
            '.arch-node rect{fill:#15221f;stroke:#40836b;stroke-width:1.2}'
            '.arch-node.arch-target rect{fill:#142a21;stroke:#1fae6d;stroke-width:2}'
            '.arch-node.arch-network rect{fill:#182338;stroke:#6489bd}'
-           '.arch-label{font:700 10px Arial,Helvetica,sans-serif;fill:#e7ecec;text-anchor:middle}'
-           '.arch-detail{font:9px Arial,Helvetica,sans-serif;fill:#9cb0b5;text-anchor:middle}'
-           '.arch-caption{font:10px Arial,Helvetica,sans-serif;fill:#9cb0b5}</style>']
+           '.arch-label{font:700 10px Arial,Helvetica,sans-serif;fill:#E7ECEC;text-anchor:middle}'
+           '.arch-detail{font:9px Arial,Helvetica,sans-serif;fill:#8BA8AA;text-anchor:middle}'
+           '.arch-caption{font:10px Arial,Helvetica,sans-serif;fill:#8BA8AA}</style>']
     for host, hy in host_layout.items():
         svg.append(link(180, target_y, 260, hy))
         for ipnode in [n for n in ip_layout if n["host"] == host]:
@@ -623,16 +629,16 @@ def _render_architecture_svg(arch: Dict[str, Any]) -> str:
             net_y = next((n["y"] for n in network_layout if n["key"] == net_key), None)
             if net_y is not None:
                 svg.append(link(735, ipnode["y"], 820, net_y, "network"))
-    svg.append(node(100, target_y, 160, 52, _short_label(root_host, 24), "TARGET", "arch-target", "target"))
+    svg.append(node(100, target_y, 160, 60, _short_label(root_host, 24), "TARGET", "arch-target", "target"))
     for host, hy in host_layout.items():
-        svg.append(node(350, hy, 180, 38, _short_label(host, 27), "DNS / host", "arch-host", "host"))
+        svg.append(node(350, hy, 180, 46, _short_label(host, 27), "DNS / host", "arch-host", "host"))
     for ipnode in ip_layout:
-        svg.append(node(650, ipnode["y"], 170, 32, _short_label(ipnode["ip"], 24), "", "arch-ip", "ip"))
+        svg.append(node(650, ipnode["y"], 170, 36, _short_label(ipnode["ip"], 24), "", "arch-ip", "ip"))
     for net in network_layout:
         label = _short_label(net.get("asn") or net.get("name") or net["key"], 24)
         detail = " · ".join(x for x in (net.get("name"), net.get("country")) if x)
-        svg.append(node(930, net["y"], 220, 42, label, _short_label(detail, 30), "arch-network", "network"))
-    svg.append(f'<text x="20" y="{H - 10}" class="arch-caption">DNS → IP → ASN / red</text>')
+        svg.append(node(930, net["y"], 220, 50, label, _short_label(detail, 30), "arch-network", "network"))
+    svg.append(f'<text x="20" y="{H - 14}" class="arch-caption" fill="#8BA8AA" font-size="10">DNS → IP → ASN</text>')
     svg.append('</svg>')
     return "".join(svg)
 
@@ -656,14 +662,18 @@ def _render_architecture(arch: Dict[str, Any], esc) -> str:
         "</tr>"
         for key, info in sorted(networks.items(), key=lambda kv: str(kv[0]))
     ) or '<tr><td colspan="4">Sin datos</td></tr>'
+    total_hosts = rollup.get("total_hosts") or sum(int(v) for v in countries.values())
     return (
         '<h2>Arquitectura</h2>'
+        '<p class="small">Países / ubicaciones usa la geolocalización de cada IP. '
+        'Hosting / ASN usa el país de registro del ASN (puede diferir de la ubicación del host). '
+        f'Total de hosts: <b>{total_hosts}</b>.</p>'
         '<div class="arch-grid">'
         '<div><h3>Países / ubicaciones</h3>'
-        '<table><tr><th>País</th><th>Hosts</th></tr>'
+        '<table><tr><th>País (IP)</th><th>Hosts</th></tr>'
         f'{country_rows}</table></div>'
         '<div><h3>Hosting / ASN</h3>'
-        '<table><tr><th>ASN</th><th>Proveedor</th><th>País</th><th>Hosts</th></tr>'
+        '<table><tr><th>ASN</th><th>Proveedor</th><th>País (registro ASN)</th><th>Hosts</th></tr>'
         f'{network_rows}</table></div>'
         '</div>'
         '<h3>Grafo DNS → IP → ASN</h3>'
@@ -835,7 +845,7 @@ section {{ margin-top:8px; }}
 <h2>Executive Summary</h2>
 <p>Scan of <b>{esc(str(s.get('target', '?')))}</b> with profile <b>{esc(str(s.get('profile', '?')))}</b>
 completed with status <b>{esc(str(s.get('status', '?')))}</b>. Overall risk:
-<b>{esc(str(r.get('label')))}</b> (score {esc(str(r.get('score'))) }).</p>
+<b>{esc(str(r.get('label')))}</b>.</p>
 <div class="cards">
   <div class="card"><div class="num num-crit" id="count-critical">{counts['critical']}</div><div class="lbl">Critical</div></div>
   <div class="card"><div class="num num-high" id="count-high">{counts['high']}</div><div class="lbl">High</div></div>

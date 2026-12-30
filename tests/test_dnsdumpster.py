@@ -112,3 +112,31 @@ def test_dnsdumpster_nmap_services_attach_to_scanned_ip(tmp_path):
     rows = [h for h in d["hosts"] if h["ip"] == tgt_ip]
     assert rows
     assert any(s["service"] == "https" for h in rows for s in h["services"])
+
+
+def test_dnsdumpster_separates_ip_country_and_asn_country_and_sums_close(tmp_path, monkeypatch):
+    from wpsentinel.core import surface
+    db = Database(str(tmp_path / "asn-country.db"))
+    db.create_scan("scan-asn", "https://example.test/", "example.test", "https",
+                   "normal")
+    db.save_target({
+        "scan_id": "scan-asn", "raw": "https://example.test/", "host": "example.test",
+        "authorized": True, "ip": "1.1.1.1", "base_url": "https://example.test",
+    })
+    monkeypatch.setattr(surface, "_resolve_a", lambda *a, **k: ["1.1.1.1"])
+    monkeypatch.setattr(surface, "_asn_for", lambda ip: {
+        "asn": "AS47583", "asn_name": "Hostinger Operations UAB", "country": "CL",
+    })
+    monkeypatch.setattr(surface, "_asn_registry_country", lambda asn: "LT")
+    monkeypatch.setattr(surface, "_resolve_ptr", lambda ip, timeout=2.0: "")
+
+    data = surface.build_dnsdumpster("scan-asn", db)
+    row = next(r for r in data["hosts"] if r["ip"] == "1.1.1.1")
+    assert row["country"] == "CL"             # IP geolocation (Países)
+    assert row["asn_country"] == "LT"         # ASN registration (Hosting/ASN)
+    rollup = data["rollup"]
+    assert rollup["countries"].get("CL") == 1
+    hostinger = next(v for k, v in rollup["networks"].items() if "Hostinger" in k or "47583" in k)
+    assert hostinger["country"] == "LT"
+    assert sum(rollup["countries"].values()) == data["summary"]["hosts"]
+    assert sum(v["count"] for v in rollup["networks"].values()) == data["summary"]["hosts"]

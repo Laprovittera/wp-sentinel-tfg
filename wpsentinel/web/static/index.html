@@ -385,6 +385,7 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
       </div>
 
       <div id="tab-architecture" class="hidden">
+        <div class="small" style="margin:0 0 10px">Ubicaciones: geolocalización de cada IP. Hosting / Networks: país de registro del ASN (puede diferir de la ubicación del host).</div>
         <div class="dns-top">
           <div class="dns-panel">
             <div class="sect-h">System Locations</div>
@@ -738,7 +739,7 @@ async function renderArchLegacy(){
 function renderArchitectureGraphIfVisible(){
   const pane = $('tab-architecture');
   if(architectureGraphData && pane && !pane.classList.contains('hidden')){
-    renderDnsArchitectureGraph(architectureGraphData);
+    requestAnimationFrame(()=>renderDnsArchitectureGraph(architectureGraphData));
   }
 }
 
@@ -764,10 +765,15 @@ async function renderGeoMap(d){
     countryLayer.replaceChildren(...[...sourceLayer.children].map(node=>
       document.importNode(node,true)));
 
-    const countries=Object.entries(d.rollup&&d.rollup.countries||{})
+    const allLocations=Object.entries(d.rollup&&d.rollup.countries||{})
       .map(([code,count])=>[String(code).trim().toUpperCase(),Number(count)||0])
-      .filter(([code,count])=>/^[A-Z]{2}$/.test(code)&&count>0)
+      .filter(([code,count])=>count>0);
+    const countries=allLocations
+      .filter(([code])=>/^[A-Z]{2}$/.test(code))
       .sort((a,b)=>b[1]-a[1]);
+    const unlocated=allLocations
+      .filter(([code])=>!/^[A-Z]{2}$/.test(code))
+      .reduce((sum,[,count])=>sum+count,0);
     const paths=[...countryLayer.querySelectorAll('.world-country')];
     const byCode=new Map(paths.filter(path=>path.dataset.iso2)
       .map(path=>[path.dataset.iso2.toUpperCase(),path]));
@@ -793,14 +799,20 @@ async function renderGeoMap(d){
       dot.setAttribute('r',String(Math.min(8,3+Math.log2(count+1))));
       group.append(title,dot); markerLayer.appendChild(group);
     });
-    list.innerHTML=countries.slice(0,8).map(([code,count])=>{
+    const chips=countries.slice(0,8).map(([code,count])=>{
       const country=byCode.get(code);
       const name=country?country.dataset.name:code;
       return `<span class="geo-country-chip"><span>${countryFlag(code)}</span>${esc(name)} <b>${count}</b></span>`;
-    }).join('') || '<span class="small">No country/IP geolocation collected for this scan.</span>';
-    const total=countries.reduce((sum,[,count])=>sum+count,0);
-    message.textContent=countries.length
-      ? `${countries.length} countr${countries.length===1?'y':'ies'} · ${total} location${total===1?'':'s'}`
+    });
+    if(unlocated){
+      chips.push(`<span class="geo-country-chip"><span>🌐</span>Sin geolocalización <b>${unlocated}</b></span>`);
+    }
+    list.innerHTML=chips.join('') || '<span class="small">No country/IP geolocation collected for this scan.</span>';
+    const located=countries.reduce((sum,[,count])=>sum+count,0);
+    const total=located+unlocated;
+    message.textContent=total
+      ? `${countries.length} countr${countries.length===1?'y':'ies'} · ${located} geolocated host${located===1?'':'s'}`
+        + (unlocated?` · ${unlocated} sin geolocalización`:'')
       : 'World map · no geolocation data collected';
   }catch(error){
     message.textContent='World map could not be loaded';
@@ -1220,7 +1232,11 @@ function renderDnsArchitectureGraph(d){
     branch.shown=branch.records.slice(0,MAX_PER_BRANCH);
     branch.omitted=Math.max(0,branch.total-branch.shown.length);
     branch.top=cursor;
-    const ipRows=rec=>Math.min(3,(rec.ips||[]).length);
+    const ipRows=rec=>{
+      const raw=rec&&rec.ips;
+      const n=raw&&typeof raw.size==='number'?raw.size:(Array.isArray(raw)?raw.length:0);
+      return Math.min(3,n);
+    };
     const rowHeights=branch.shown.map(rec=>Math.max(MIN_ROW_HEIGHT, ipRows(rec)*IP_SLOT+12));
     const totalRows=Math.max(MIN_ROW_HEIGHT,rowHeights.reduce((a,b)=>a+b,0));
     branch.height=36+totalRows+GROUP_GAP;
@@ -1294,7 +1310,8 @@ function renderDnsArchitectureGraph(d){
   const dnsBranches=branchDefs.filter(branch=>branch.hub==='dns');
   const dnsCenter=dnsBranches.reduce((sum,branch)=>sum+branch.center,0)/dnsBranches.length;
   const techBranch=branchDefs.find(branch=>branch.id==='tech');
-  const H=Math.max(390,cursor+46,networkItems.length*NETWORK_SLOT+116,serviceItems.length*SERVICE_SLOT+116);
+  const rawH=Math.max(390,cursor+46,networkItems.length*NETWORK_SLOT+116,serviceItems.length*SERVICE_SLOT+116);
+  const H=Number.isFinite(rawH)?rawH:390;
   const parentWidth=el.parentElement&&el.parentElement.clientWidth||el.clientWidth;
   const viewportWidth=Math.max(360,window.innerWidth-80);
   const availableWidth=Math.max(360,Math.min(parentWidth||viewportWidth,viewportWidth));

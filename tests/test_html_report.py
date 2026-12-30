@@ -107,6 +107,8 @@ def test_html_report_has_valid_markup_findings_and_counts(tmp_path):
     assert json_doc["priority_counts"] == _card_counts(html)
     assert report["priority_counts"]["critical"] >= 1
     assert report["risk"]["label"] != "Low"
+    # Executive summary states the risk label without the numeric score.
+    assert not re.search(r'Overall risk:\s*<b>[^<]+</b> \(score', html)
 
     # A6/A7: detected WP version and plugin/theme names.
     assert "WordPress: <b>7.1.5</b>" in html
@@ -129,22 +131,23 @@ def test_html_report_architecture_svg_without_overlap(tmp_path):
         "host": "example.test",
         "hosts": [
             {"host": "example.test", "ip": "203.0.113.10", "asn": "AS64500",
-             "asn_name": "Example Hosting", "country": "AR"},
+             "asn_name": "Example Hosting", "country": "CL", "asn_country": "LT"},
             {"host": "example.test", "ip": "203.0.113.11", "asn": "AS64500",
-             "asn_name": "Example Hosting", "country": "AR"},
+             "asn_name": "Example Hosting", "country": "CL", "asn_country": "LT"},
             {"host": "example.test", "ip": "203.0.113.12", "asn": "AS64500",
-             "asn_name": "Example Hosting", "country": "AR"},
+             "asn_name": "Example Hosting", "country": "CL", "asn_country": "LT"},
             {"host": "mail.example.test", "ip": "198.51.100.20", "asn": "AS64501",
-             "asn_name": "Other Hosting", "country": "US"},
+             "asn_name": "Other Hosting", "country": "US", "asn_country": "US"},
         ],
         "rollup": {
-            "countries": {"AR": 3, "US": 1},
+            "countries": {"CL": 3, "US": 1},
             "networks": {
                 "AS64500": {"asn": "AS64500", "name": "Example Hosting",
-                            "country": "AR", "count": 3},
+                            "country": "LT", "count": 3},
                 "AS64501": {"asn": "AS64501", "name": "Other Hosting",
                             "country": "US", "count": 1},
             },
+            "total_hosts": 4,
         },
     }
     html = render_html(report)
@@ -152,6 +155,14 @@ def test_html_report_architecture_svg_without_overlap(tmp_path):
     assert "Países / ubicaciones" in html and "Hosting / ASN" in html
     assert "AS64500" in html and "Example Hosting" in html
     assert "203.0.113.10" in html and "203.0.113.12" in html
+    assert "Países / ubicaciones usa la geolocalización de cada IP" in html
+    assert "Total de hosts: <b>4</b>" in html
+    assert 'fill="none" stroke="#3b4a52" stroke-width="1.2"' in html
+    assert 'class="arch-detail" fill="#8BA8AA"' in html
+    assert 'class="arch-caption" fill="#8BA8AA"' in html
+    assert "DNS → IP → ASN</text>" in html
+    assert "Example Hosting · LT" in html
+    assert "Example Hosting · CL" not in html
     ip_ys = sorted(float(y) for y in re.findall(
         r'class="arch-node arch-ip"[^>]*data-kind="ip" data-y="([0-9.]+)"', html))
     net_ys = sorted(float(y) for y in re.findall(
@@ -172,4 +183,7 @@ def test_panel_uses_same_findings_columns_and_priority_counts():
     assert "function findingIntelLine" in html
     assert "const band=String(f.priority_band||'INFO').toLowerCase()" in html
     assert "IP_SLOT=34" in html and "networkY(index)" in html
+    assert "raw.size" in html and "requestAnimationFrame(()=>renderDnsArchitectureGraph" in html
+    assert "Hosting / Networks: país de registro del ASN" in html
+    assert "Sin geolocalización" in html
     assert "word-break:break-word" in html
