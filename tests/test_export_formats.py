@@ -121,6 +121,46 @@ def test_sarif_rules_deduplicated(tmp_path):
         assert rules[result["ruleIndex"]]["id"] == result["ruleId"]
 
 
+def test_sarif_tags_are_unique_and_preserve_order(tmp_path):
+    db = _mkdb(tmp_path)
+    # Same rule/category as another finding, with repeated CVEs both within a
+    # finding and across findings: rule tags must be deduplicated in first-seen
+    # order, never sorted/dropped arbitrarily.
+    db.add_finding("scan-1", Finding(
+        id="f-tags-2", scan_id="scan-1", title="A duplicate tag finding",
+        description="first in report order", severity="high", confidence="medium",
+        status="detected", category="known-vulnerabilities",
+        cve=["CVE-2024-0002", "CVE-2024-0001", "CVE-2024-0002"],
+    ).to_dict())
+    db.add_finding("scan-1", Finding(
+        id="f-tags-3", scan_id="scan-1", title="B duplicate tag finding",
+        description="second in report order", severity="high", confidence="medium",
+        status="detected", category="known-vulnerabilities",
+        cve=["CVE-2024-0001", "CVE-2024-0003", "CVE-2024-0002"],
+    ).to_dict())
+    doc = json.loads(render_sarif("scan-1", db))
+    run = doc["runs"][0]
+    rules = run["tool"]["driver"]["rules"]
+    assert len({rule["id"] for rule in rules}) == len(rules)
+    rule = next(r for r in rules if r["id"] == "WP-SENTINEL/known-vulnerabilities")
+    assert rule["properties"]["tags"] == [
+        "CVE-2024-0002", "CVE-2024-0001", "CVE-2024-0003",
+    ]
+    assert len(rule["properties"]["tags"]) == len(set(rule["properties"]["tags"]))
+    # Results' convenience cves list is also duplicate-free, preserving order.
+    result_tags = [r["properties"].get("cves", []) for r in run["results"]
+                   if r["ruleId"] == "WP-SENTINEL/known-vulnerabilities"]
+    for cves in result_tags:
+        assert len(cves) == len(set(cves))
+        assert cves[:2] == ["CVE-2024-0002", "CVE-2024-0001"] or \
+            cves[:2] == ["CVE-2024-0001", "CVE-2024-0003"]
+    # Any result-level tags emitted by future code must also be unique.
+    for result in run["results"]:
+        tags = result.get("properties", {}).get("tags")
+        if isinstance(tags, list):
+            assert len(tags) == len(set(tags))
+
+
 def test_osv_shape(tmp_path):
     db = _mkdb(tmp_path)
     recs = json.loads(render_osv("scan-1", db))

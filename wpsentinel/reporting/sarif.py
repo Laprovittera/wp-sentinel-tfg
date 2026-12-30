@@ -23,6 +23,22 @@ LEVELS = {"critical": "error", "high": "error", "medium": "warning",
 RANKS = {"critical": 10.0, "high": 8.0, "medium": 5.0, "low": 2.0, "info": 0.0}
 
 
+def _unique_preserve_order(values: Any) -> List[Any]:
+    """Deduplicate a list while keeping the first occurrence order."""
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: List[Any] = []
+    seen = set()
+    for value in values:
+        key = json.dumps(value, sort_keys=True, default=str) \
+            if isinstance(value, (dict, list)) else f"{type(value).__name__}:{value}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(value)
+    return out
+
+
 def _refs(finding: Dict[str, Any]) -> List[str]:
     raw = finding.get("refs") or "[]"
     if isinstance(raw, str):
@@ -141,9 +157,22 @@ def render_sarif(scan_id: str, db: Database) -> str:
         results.append(result)
 
     ordered_rules = list(rules.values())
+    # SARIF's schema requires unique items in tags (property bags) and in the
+    # driver rules array. Rules are already keyed by id; dedupe every tag list
+    # that is emitted, plus the cves convenience list, preserving first order.
+    for rule in ordered_rules:
+        props = rule.get("properties")
+        if isinstance(props, dict) and isinstance(props.get("tags"), list):
+            props["tags"] = _unique_preserve_order(props["tags"])
     rule_indices = {rule["id"]: index for index, rule in enumerate(ordered_rules)}
     for result in results:
         result["ruleIndex"] = rule_indices[result["ruleId"]]
+        props = result.get("properties")
+        if isinstance(props, dict):
+            if isinstance(props.get("tags"), list):
+                props["tags"] = _unique_preserve_order(props["tags"])
+            if isinstance(props.get("cves"), list):
+                props["cves"] = _unique_preserve_order(props["cves"])
 
     run = {
         "tool": {
