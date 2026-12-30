@@ -116,3 +116,32 @@ def compute_priority(finding: Mapping[str, Any]) -> tuple[int, str]:
     else:
         band = "INFO"
     return int(score), band
+
+
+PRIORITY_BANDS = ("critical", "high", "medium", "low", "info")
+
+
+def priority_band_counts(findings: list[Mapping[str, Any]]) -> dict[str, int]:
+    """Count findings by persisted priority band (same rule as the HTML report)."""
+    counts = {band: 0 for band in PRIORITY_BANDS}
+    for finding in findings:
+        band = str(finding.get("priority_band") or "INFO").strip().lower()
+        if band not in counts:
+            band = "info"
+        counts[band] += 1
+    return counts
+
+
+def engine_finding_counts(findings: list[Mapping[str, Any]]) -> dict[str, int]:
+    """Count findings attributed to each source engine (including intel bases)."""
+    counts: dict[str, int] = {}
+    for finding in findings:
+        for src in finding.get("source_engines") or []:
+            src = str(src)
+            if not src:
+                continue
+            counts[src] = counts.get(src, 0) + 1
+            if ":" in src:
+                base = src.split(":", 1)[0]
+                counts[base] = counts.get(base, 0) + 1
+    return counts

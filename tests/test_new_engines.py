@@ -143,11 +143,14 @@ def test_wpprobe_removed_from_registry():
         raise AssertionError("wpprobe engine should have been removed")
 
 
-def test_wpscan_vuln_exit_codes_are_success():
+def test_wpscan_only_clean_or_vulnerable_exit_codes_are_success():
     from wpsentinel.engines.wpscan import WpscanEngine
-    for code in (0, 1, 3, 4, 5, None):
+    # CMSScanner/WPScan: 0 = OK, 5 = vulnerable; 1/2/3/4 = CLI/interrupt/
+    # exception/error (scan did not finish) and must be failed.
+    for code in (0, 5):
         assert code in WpscanEngine.success_exit_codes
-    assert 2 not in WpscanEngine.success_exit_codes  # abort is a failure
+    for code in (1, 2, 3, 4):
+        assert code not in WpscanEngine.success_exit_codes
 
 
 def test_subfinder_parses_jsonl():

@@ -36,9 +36,10 @@ class WpscanEngine(BaseEngine):
     binary_paths = [os.path.expanduser("~/.local/bin/wpscan")]
     requirements = ["wpscan", "ruby"]
     default_timeout = 900
-    # WPScan exits 0 = clean, 1/3/4/5 = vulnerabilities found (core/theme/
-    # plugin) - all are successful completed scans; 2 = scan aborted.
-    success_exit_codes = (0, 1, 3, 4, 5, None)
+    # CMSScanner/WPScan exit codes: 0 = clean, 5 = vulnerable. Codes 1-4
+    # are CLI/interrupt/unhandled/error exits and must never be reported as
+    # a completed scan (4 = scan did not finish, e.g. missing database).
+    success_exit_codes = (0, 5)
     install_hint = ("Install WPScan: sudo gem install wpscan  (Kali: sudo apt install "
                     "wpscan). Free API token: https://wpscan.com/profile")
 
@@ -114,3 +115,54 @@ class WpscanEngine(BaseEngine):
         if not token:
             return None
         return {"WPSCAN_API_TOKEN": token}
+
+
+def _legacy_abort_reason(row: Dict[str, Any]) -> str:
+    stats = row.get("stats") if isinstance(row.get("stats"), dict) else {}
+    reason = str(stats.get("scan_aborted") or "").strip()
+    if reason:
+        return reason
+    # Older databases persisted the final state as completed; the JSON output
+    # next to output_file still carries the exact scan_aborted reason.
+    out = row.get("output_file")
+    if out:
+        p = Path(str(out))
+        for cand in (p.with_name("wpscan.json"), p):
+            try:
+                if not cand.is_file():
+                    continue
+                parsed = json.loads(cand.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(parsed, list) and parsed:
+                    parsed = parsed[0]
+                if isinstance(parsed, dict) and parsed.get("scan_aborted"):
+                    return str(parsed["scan_aborted"]).strip()
+            except Exception:
+                continue
+    exit_code = row.get("exit_code")
+    if exit_code == 4:
+        return ("WPScan scan did not finish (exit code 4: ERROR; "
+                "database missing or update required)")
+    return f"WPScan scan did not finish (exit code {exit_code})"
+
+
+def normalize_engine_result(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Repair legacy rows where an aborted/failed WPScan was marked completed."""
+    if not isinstance(row, dict) or row.get("engine") != "wpscan":
+        return row
+    if row.get("state") != "completed":
+        return row
+    exit_code = row.get("exit_code")
+    if exit_code in (None, 0, 5):
+        return row
+    reason = _legacy_abort_reason(row)
+    row["state"] = "failed"
+    if not row.get("error"):
+        row["error"] = reason
+    summary = str(row.get("summary") or "")
+    if not summary or summary.startswith("0 findings, 0 technologies"):
+        row["summary"] = f"WPScan failed: {reason}"
+    stats = dict(row.get("stats") or {})
+    stats["scan_aborted"] = reason
+    stats["aborted"] = True
+    row["stats"] = stats
+    return row

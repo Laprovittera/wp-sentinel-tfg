@@ -22,6 +22,7 @@ from ..core.orchestrator import Orchestrator
 from ..core.intelligence.sources import (
     provider_status, source_status, test_provider,
 )
+from ..core.priority import engine_finding_counts
 from ..core.surface import build_architecture, build_dnsdumpster, build_surface, coverage
 from ..engines.capabilities import capability_status
 from ..engines.registry import engine_classes, installed_status
@@ -266,6 +267,10 @@ def scan_detail(scan_id: str):
     target = db.get_target(scan_id)
     engines = db.get_engine_results(scan_id)
     counts = db.finding_counts(scan_id)
+    all_findings = db.list_findings(scan_id)
+    counts_by_engine = engine_finding_counts(all_findings)
+    for engine in engines:
+        engine["findings"] = counts_by_engine.get(engine.get("engine"), 0)
     techs = db.list_technologies(scan_id)
     endpoints = db.list_endpoints(scan_id)
     return {
@@ -282,10 +287,20 @@ def scan_detail(scan_id: str):
 
 @app.get("/api/scans/{scan_id}/events")
 async def scan_events(scan_id: str, request: Request):
-    last_id = request.headers.get("Last-Event-ID")
-    since = float(last_id) / 1000.0 if last_id else 0.0
+    last_id = (request.headers.get("Last-Event-ID") or "").strip()
+    after_id: Optional[int] = None
+    since = 0.0
+    if last_id:
+        try:
+            after_id = int(last_id)
+        except ValueError:
+            try:
+                since = float(last_id) / 1000.0
+            except ValueError:
+                since = 0.0
     async def gen():
-        async for ev in bus.stream(since=since, scan_id=scan_id):
+        async for ev in bus.stream(since=since, scan_id=scan_id,
+                                   after_id=after_id):
             if await request.is_disconnected():
                 break
             yield ev

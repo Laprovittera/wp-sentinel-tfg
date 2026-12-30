@@ -83,3 +83,18 @@ def test_persist_accepts_dict_versions(monkeypatch):
     WpscanEngine()._persist(ctx, r.findings, r.technologies, r.endpoints)
     assert len(db.list_findings(sid)) == len(r.findings)
     assert db.list_findings(sid)[0]["component"] is not None
+
+
+def test_parse_aborted_scan_reports_failure_reason():
+    doc = {
+        "banner": {"version": "3.8.28"},
+        "scan_aborted": "Update required, you can not run a scan if a database file is missing.",
+        "target_url": SCAN_URL,
+    }
+    r = parse_wpscan_json(json.dumps(doc), SCAN_URL)
+    assert r.findings == [] and r.technologies == []
+    assert r.stats["aborted"] is True
+    assert "Update required" in r.stats["scan_aborted"]
+    assert r.extra["state"] == "failed"
+    assert "Update required" in r.extra["error"]
+    assert "WPScan aborted" in r.summary

@@ -360,7 +360,7 @@ class Database:
         for r in rows:
             d = dict(r)
             d["stats"] = _d(d.get("stats"), {})
-            out.append(d)
+            out.append(_normalize_engine_result(d))
         return out
 
     def get_engine_result(self, scan_id: str, engine: str) -> Optional[dict]:
@@ -372,7 +372,7 @@ class Database:
             return None
         d = dict(row)
         d["stats"] = _d(d.get("stats"), {})
-        return d
+        return _normalize_engine_result(d)
 
     # ------------------------------------------------------------ findings
     def add_finding(self, scan_id: str, f: dict) -> dict:
@@ -567,16 +567,20 @@ class Database:
         return d
 
     def finding_counts(self, scan_id: str) -> Dict[str, int]:
+        """Count findings by persisted priority_band, matching the HTML report."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT severity, COUNT(*) c FROM findings WHERE scan_id=? GROUP BY severity",
+                "SELECT COALESCE(NULLIF(UPPER(TRIM(priority_band)), ''), 'INFO') band, "
+                "COUNT(*) c FROM findings WHERE scan_id=? GROUP BY band",
                 (scan_id,),
             ).fetchall()
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "total": 0}
         for r in rows:
-            sev = r["severity"]
-            counts[sev] = r["c"]
-            counts["total"] += r["c"]
+            band = str(r["band"] or "INFO").strip().lower()
+            if band not in ("critical", "high", "medium", "low", "info"):
+                band = "info"
+            counts[band] += int(r["c"])
+            counts["total"] += int(r["c"])
         return counts
 
     # ------------------------------------------------------ technologies
@@ -675,6 +679,13 @@ class Database:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+
+def _normalize_engine_result(row: dict) -> dict:
+    if row.get("engine") != "wpscan":
+        return row
+    from ..engines.wpscan import normalize_engine_result
+    return normalize_engine_result(row)
 
 
 def _now() -> float:

@@ -16,7 +16,7 @@ coverage is not integrated.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 CAPABILITY_CATALOG: Dict[str, str] = {
     "recon": "DNS / port / service reconnaissance",
@@ -86,18 +86,35 @@ def capabilities_by_engine() -> Dict[str, List[str]]:
     return out
 
 
-def covered_capabilities(engine_results: List[dict]) -> Dict[str, Any]:
+def covered_capabilities(engine_results: List[dict],
+                         findings: Optional[List[dict]] = None) -> Dict[str, Any]:
     """Given persisted engine results, compute covered capabilities.
 
     An engine "covers" a capability when it ran successfully (completed) or
     is a builtin that ran. Failed/skipped/not_installed engines contribute
     nothing, so the UI can show exactly what was actually covered.
 
+    When ``findings`` is supplied, counts come from the real persisted
+    findings' ``source_engines`` (unique finding IDs per capability, with a
+    per-engine breakdown). Without it, legacy callers can still pass a
+    precomputed ``findings`` integer on each engine row.
+
     The ``intel`` pseudo-engine (vulnerability database lookups) is mapped to
     the ``vuln_intel`` capability.
     """
     from .registry import get_engine
     _pseudo = {"intel": ["vuln_intel"]}
+    finding_ids_by_engine: Dict[str, set[str]] = {}
+    if findings is not None:
+        for idx, finding in enumerate(findings):
+            fid = str(finding.get("id") or f"finding-{idx}")
+            for src in finding.get("source_engines") or []:
+                src = str(src)
+                if not src:
+                    continue
+                finding_ids_by_engine.setdefault(src, set()).add(fid)
+                if ":" in src:
+                    finding_ids_by_engine.setdefault(src.split(":", 1)[0], set()).add(fid)
     covered: Dict[str, Dict[str, Any]] = {}
     for r in engine_results:
         name = r.get("engine") or ""
@@ -115,7 +132,19 @@ def covered_capabilities(engine_results: List[dict]) -> Dict[str, Any]:
             entry = covered.setdefault(cap, {"engines": [], "findings": 0})
             if name not in entry["engines"]:
                 entry["engines"].append(name)
-            entry["findings"] += r.get("findings") or 0
+            if findings is None:
+                entry["findings"] += r.get("findings") or 0
+            else:
+                ids = entry.setdefault("_finding_ids", set())
+                ids.update(finding_ids_by_engine.get(name, set()))
+    if findings is not None:
+        for entry in covered.values():
+            ids = entry.pop("_finding_ids", set())
+            entry["findings"] = len(ids)
+            entry["by_engine"] = {
+                name: len(finding_ids_by_engine.get(name, set()))
+                for name in entry["engines"]
+            }
     return covered
 
 

@@ -181,7 +181,7 @@ def test_panel_uses_same_findings_columns_and_priority_counts():
     assert "<th>CVE</th>" not in html and "<th>Exploit</th>" not in html
     assert "<th>Severity</th>" not in html
     assert "function findingIntelLine" in html
-    assert "const band=String(f.priority_band||'INFO').toLowerCase()" in html
+    assert "const band=String(f.priority_band||'INFO').trim().toLowerCase()" in html
     assert "IP_SLOT=34" in html and "networkY(index)" in html
     assert "raw.size" in html and "requestAnimationFrame(()=>renderDnsArchitectureGraph" in html
     assert "Hosting / Networks: país de registro del ASN" in html

@@ -34,6 +34,7 @@ class EventBus:
         self._history_size = history_size
         self._subscribers: Dict[int, Dict[str, Any]] = {}
         self._counter = itertools.count(1)
+        self._last_event_id = 0
         self._lock = threading.Lock()
 
     def subscribe(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> int:
@@ -53,13 +54,17 @@ class EventBus:
             self._subscribers.pop(sid, None)
 
     def emit(self, event_type: str, **payload: Any) -> None:
-        event = {
-            "id": f"{int(time.time() * 1000)}",
-            "type": event_type,
-            "time": time.time(),
-            "payload": payload,
-        }
         with self._lock:
+            # Monotonic millisecond IDs: events emitted in the same millisecond
+            # must not collide, otherwise the browser's seen-id set drops them.
+            self._last_event_id = max(int(time.time() * 1000),
+                                      self._last_event_id + 1)
+            event = {
+                "id": str(self._last_event_id),
+                "type": event_type,
+                "time": time.time(),
+                "payload": payload,
+            }
             self._history.append(event)
             if len(self._history) > self._history_size:
                 del self._history[: len(self._history) - self._history_size]
@@ -80,12 +85,14 @@ class EventBus:
             return list(self._history[-limit:])
 
     async def stream(self, since: float = 0.0, history: bool = True,
-                     scan_id: Optional[str] = None):
+                     scan_id: Optional[str] = None,
+                     after_id: Optional[int] = None):
         """Async generator of SSE-formatted events.
 
         When ``history`` is True, recent events are replayed first so a
         freshly connected client immediately sees the current state. When
         ``scan_id`` is given, only events belonging to that scan are yielded.
+        ``after_id`` replays strictly newer event IDs (SSE Last-Event-ID).
         """
         loop = asyncio.get_event_loop()
         sid = self.subscribe(loop)
@@ -97,8 +104,17 @@ class EventBus:
 
             if history:
                 for ev in self.snapshot():
-                    if ev["time"] >= since and matches(ev):
-                        yield self._format(ev)
+                    if not matches(ev):
+                        continue
+                    if after_id is not None:
+                        try:
+                            if int(ev.get("id", 0)) <= int(after_id):
+                                continue
+                        except (TypeError, ValueError):
+                            continue
+                    elif ev["time"] < since:
+                        continue
+                    yield self._format(ev)
             q = self._subscribers[sid]["queue"]
             while True:
                 try:

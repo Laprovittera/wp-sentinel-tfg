@@ -93,3 +93,11 @@ def test_covered_capabilities_counts_only_completed():
     assert "subfinder" not in {e for v in covered.values() for e in v["engines"]}
     missing = missing_capabilities(covered)
     assert "subdomain_enum" in missing  # subfinder never ran
+
+
+def test_plan_engine_names_serializes_plan_dicts_for_sse():
+    from wpsentinel.core.scheduler import plan_engine_names
+    plan = [[{"engine": "nmap"}, {"engine": "httpx"}],
+            [{"engine": "wpscan"}]]
+    assert plan_engine_names(plan) == [["nmap", "httpx"], ["wpscan"]]
+    assert plan_engine_names([]) == []

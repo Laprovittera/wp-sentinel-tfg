@@ -115,6 +115,15 @@ body.dialog-open{overflow:hidden}
 .eng-item.fail .st{background:var(--err)}
 .eng-item label{display:flex;align-items:center;gap:6px;margin:0;color:var(--txt);cursor:pointer;flex:1}
 .eng-item input{width:auto}
+.engine-table td{vertical-align:middle}
+.eng-name{font-weight:700;color:var(--txt);white-space:nowrap}
+.eng-state{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700;font-family:'Courier New',Courier,monospace;letter-spacing:.4px;border:1px solid var(--line);text-transform:lowercase}
+.eng-state.completed{background:#0d1f18;color:var(--ok);border-color:#1d4730}
+.eng-state.partial,.eng-state.running{background:#2a2410;color:var(--run);border-color:#4a3f1c}
+.eng-state.failed,.eng-state.not_installed,.eng-state.cancelled{background:#2a1620;color:var(--err);border-color:#5a2635}
+.eng-state.skipped,.eng-state.pending{background:var(--panel2);color:var(--mut);border-color:var(--line)}
+.eng-duration-cell,.eng-findings-cell{white-space:nowrap;font-family:'Courier New',Courier,monospace;font-size:12px}
+.eng-summary{color:var(--mut);font-size:12px;word-break:break-word;min-width:220px}
 .status-line{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 .status-pill{padding:3px 10px;border-radius:20px;font-size:12px;font-weight:700;font-family:'Courier New',Courier,monospace;letter-spacing:.5px}
 .status-pill.running{background:#2a2410;color:var(--run)}
@@ -181,11 +190,13 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
 .tree .row2 .cnt{color:var(--mut);font-size:12px}
 .cov-top{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
 .cov-top .count .n{font-size:18px}
-.cap-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.cap-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
 .cap-row .nm{width:220px;font-weight:600;flex:none}
 .cap-row .desc{flex:1;color:var(--mut);font-size:12px}
 .cap-row .eng{font-size:12px;color:var(--ok)}
 .cap-row .neng{font-size:12px;color:var(--err)}
+.cap-row .cnt{margin-left:auto;font-size:12px;font-weight:700;color:var(--txt);white-space:nowrap}
+.cap-row .cap-by{flex-basis:100%;padding-left:228px;color:var(--mut);font-size:11px}
 .missing-row{color:var(--high)}
 .secure-note{font-size:11px;color:var(--mut);margin-top:4px}
 
@@ -340,7 +351,10 @@ th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:1px;f
       </div>
 
       <div id="tab-engines">
-        <div class="eng-grid" id="engines-live" style="grid-template-columns:repeat(4,1fr)"></div>
+        <table class="engine-table">
+          <thead><tr><th>MOTOR</th><th>ESTADO</th><th>DURACIÓN</th><th>HALLAZGOS</th><th>RESUMEN</th></tr></thead>
+          <tbody id="engines-live"></tbody>
+        </table>
       </div>
 
       <div id="tab-findings" class="hidden">
@@ -600,6 +614,8 @@ async function selectScan(id){
   if(es){ es.close(); }
   seenEvents = new Set();
   findingCache = []; techCache = []; endCache = [];
+  setCounts({});
+  $('engines-live').innerHTML = '';
   connectSSE(id);
   await loadDetail(id);
   loadSurface();
@@ -614,10 +630,11 @@ async function loadDetail(id){
     if(!r.ok) throw 0;
     const d = await r.json();
     renderScan(d.scan, d.target);
+    setCounts(d.findings || {});
     renderEngines(d.engines);
     const f = await fetch('/api/scans/'+id+'/findings');
     const fd = await f.json();
-    findingCache = fd.findings; renderFindings();
+    findingCache = fd.findings; renderFindings(); renderCounts();
     const t = await fetch('/api/scans/'+id+'/technologies');
     techCache = (await t.json()).technologies; renderTech();
     const e = await fetch('/api/scans/'+id+'/endpoints');
@@ -1446,12 +1463,19 @@ async function loadCoverage(){
     $('cov-covered').textContent = d.summary.capabilities_covered;
     $('cov-missing').textContent = d.summary.capabilities_missing;
     $('cov-engines').textContent = d.summary.engines_run;
-    $('cov-covered-list').innerHTML = Object.keys(d.covered).map(cap=>`
+    $('cov-covered-list').innerHTML = Object.entries(d.covered||{}).map(([cap,info])=>{
+      const engines = Array.isArray(info.engines) ? info.engines : [];
+      const byEngine = Object.entries(info.by_engine||{})
+        .filter(([,count])=>Number(count)>0)
+        .sort((a,b)=>Number(b[1])-Number(a[1]));
+      return `
       <div class="cap-row">
         <span class="nm">${esc(cap)}</span>
-        <span class="eng">${esc(d.covered[cap].engines.join(', '))}</span>
-        <span class="cnt">${d.covered[cap].findings} findings</span>
-      </div>`).join('') || '<div class="empty">Nothing covered</div>';
+        <span class="eng">${esc(engines.join(', '))}</span>
+        <span class="cnt">${Number(info.findings)||0} findings</span>
+        ${byEngine.length?`<span class="cap-by">Por motor: ${byEngine.map(([eng,count])=>`${esc(eng)}: ${Number(count)||0}`).join(' · ')}</span>`:''}
+      </div>`;
+    }).join('') || '<div class="empty">Nothing covered</div>';
     $('cov-missing-list').innerHTML = d.missing.map(m=>`
       <div class="cap-row missing-row">
         <span class="nm">${esc(m.capability)}</span>
@@ -1505,15 +1529,19 @@ function handleEvent(m){
       break;
     case 'scan.started': $('scan-status').textContent='RUNNING';
       $('scan-status').className='status-pill running'; break;
-    case 'engine.started': setEngine(p.engine,'running'); appendLog('['+ts()+'] '+p.engine+' started'); break;
-    case 'engine.finished': setEngine(p.engine,'completed');
-      appendLog('['+ts()+'] '+p.engine+' finished ('+(p.findings||0)+' findings, '+(p.duration||0).toFixed(0)+'s)'); break;
-    case 'engine.failed': setEngine(p.engine,'failed');
-      appendLog('['+ts()+'] '+p.engine+' FAILED: '+(p.error||''),'e'); break;
-    case 'engine.not_installed': setEngine(p.engine,'not_installed');
-      appendLog('['+ts()+'] '+p.engine+' NOT INSTALLED','e'); break;
-    case 'engine.skipped': setEngine(p.engine,'skipped');
-      appendLog('['+ts()+'] '+p.engine+' skipped: '+(p.reason||'')); break;
+    case 'engine.started': setEngine(p.engine,'running',{}); appendLog('['+ts()+'] '+engineName(p.engine)+' started'); break;
+    case 'engine.finished': {
+      const state = p.state || 'completed';
+      setEngine(p.engine,state,{duration:p.duration,findings:p.findings,summary:p.summary,error:p.error});
+      appendLog('['+ts()+'] '+engineName(p.engine)+' finished ('+(p.findings||0)+' findings, '+(p.duration||0).toFixed(0)+'s)'); break;
+    }
+    case 'engine.partial': setEngine(p.engine,'partial',{summary:p.reason||p.summary}); break;
+    case 'engine.failed': setEngine(p.engine,'failed',{error:p.error||'failed'});
+      appendLog('['+ts()+'] '+engineName(p.engine)+' FAILED: '+(p.error||''),'e'); break;
+    case 'engine.not_installed': setEngine(p.engine,'not_installed',{summary:p.hint||'not installed'});
+      appendLog('['+ts()+'] '+engineName(p.engine)+' NOT INSTALLED','e'); break;
+    case 'engine.skipped': setEngine(p.engine,'skipped',{summary:p.reason||''});
+      appendLog('['+ts()+'] '+engineName(p.engine)+' skipped: '+(p.reason||'')); break;
     case 'log.created': if(p.engine) appendLog('['+ts()+'] ['+p.engine+'] '+p.message, p.level==='error'?'e':''); break;
     case 'progress.updated': setProgress(p.progress||0); break;
     case 'finding.created': if(p.finding) upsertFinding(p.finding); break;
@@ -1523,7 +1551,7 @@ function handleEvent(m){
     case 'scan.finished': $('scan-status').textContent='COMPLETED';
       $('scan-status').className='status-pill completed';
       setProgress(1); updateButtons('completed'); refreshScans();
-      if(currentScan) loadDetail(currentScan);
+      if(currentScan){ loadDetail(currentScan); loadSurface(); loadCoverage(); }
       break;
     case 'scan.failed': $('scan-status').textContent='FAILED';
       $('scan-status').className='status-pill failed'; updateButtons('failed'); refreshScans(); break;
@@ -1532,31 +1560,76 @@ function handleEvent(m){
   }
 }
 
-function updatePlan(plan){
-  const grid = $('engines-live');
-  grid.innerHTML='';
-  const all = new Set(plan.flat());
-  all.forEach(name=>{
-    const div=document.createElement('div');
-    div.className='eng-item'; div.id='eng-'+name;
-    div.innerHTML=`<span class="st"></span><span>${name}</span>`;
-    grid.appendChild(div);
+function engineName(value){
+  if(value && typeof value==='object') value = value.engine || value.name || '';
+  return String(value||'');
+}
+function engineStateClass(state){
+  return String(state||'pending').toLowerCase().replace(/[^a-z_]/g,'') || 'pending';
+}
+function fmtEngineDuration(value){
+  if(value===null || value===undefined || value==='') return '-';
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(1)+'s' : '-';
+}
+function engineCountFromCache(name){
+  let count = 0;
+  findingCache.forEach(f=>{
+    const srcs = Array.isArray(f.source_engines) ? f.source_engines : [];
+    if(srcs.some(src=>String(src)===name || String(src).split(':')[0]===name)) count++;
   });
+  return count;
+}
+function engineRowHtml(e){
+  const name = engineName(e);
+  const state = String(e.state || 'pending').toLowerCase();
+  const hasFindings = e && e.findings!==undefined && e.findings!==null;
+  const findings = hasFindings ? (Number(e.findings)||0) : engineCountFromCache(name);
+  const summary = (e && (e.error || e.summary)) || '';
+  return `<tr data-engine="${esc(name)}" data-state="${esc(state)}">
+    <td class="eng-name">${esc(name)}</td>
+    <td class="eng-state-cell"><span class="eng-state ${engineStateClass(state)}">${esc(state)}</span></td>
+    <td class="eng-duration-cell">${esc(fmtEngineDuration(e && e.duration))}</td>
+    <td class="eng-findings-cell"><b class="eng-findings">${findings}</b></td>
+    <td class="eng-summary">${esc(summary)}</td>
+  </tr>`;
+}
+function findEngineRow(name){
+  return [...$('engines-live').querySelectorAll('tr[data-engine]')]
+    .find(row=>row.dataset.engine===name) || null;
+}
+function updatePlan(plan){
+  const tbody = $('engines-live');
+  tbody.innerHTML='';
+  const names = [];
+  (plan||[]).forEach(stage=>{
+    const items = Array.isArray(stage) ? stage : [stage];
+    items.forEach(item=>{
+      const name = engineName(item);
+      if(name && !names.includes(name)) names.push(name);
+    });
+  });
+  tbody.innerHTML = names.map(name=>engineRowHtml({engine:name,state:'pending',duration:null,findings:0})).join('');
 }
 
-function setEngine(name,state){
-  const el = $('eng-'+name);
-  if(!el){
-    const grid=$('engines-live');
-    const div=document.createElement('div');
-    div.className='eng-item'; div.id='eng-'+name;
-    div.innerHTML=`<span class="st"></span><span>${name}</span>`;
-    grid.appendChild(div);
+function setEngine(name,state,extra){
+  name = engineName(name);
+  if(!name) return;
+  let row = findEngineRow(name);
+  if(!row){
+    $('engines-live').insertAdjacentHTML('beforeend', engineRowHtml({engine:name,state}));
+    row = findEngineRow(name);
   }
-  const el2=$('eng-'+name);
-  el2.className='eng-item '+(state==='completed'?'ok':state==='running'?'on':state==='failed'||state==='not_installed'?'fail':'');
-  if(state==='skipped') el2.classList.add('ok');
-  el2.querySelector('.st').style.background = state==='completed'?'var(--ok)':state==='running'?'var(--run)':state==='failed'||state==='not_installed'?'var(--err)':'var(--info)';
+  if(!row) return;
+  const nextState = String(state||'pending').toLowerCase();
+  row.dataset.state = nextState;
+  row.querySelector('.eng-state-cell').innerHTML =
+    `<span class="eng-state ${engineStateClass(nextState)}">${esc(nextState)}</span>`;
+  if(extra && extra.duration!==undefined) row.querySelector('.eng-duration-cell').textContent = fmtEngineDuration(extra.duration);
+  if(extra && extra.findings!==undefined) row.querySelector('.eng-findings-cell').innerHTML = `<b class="eng-findings">${Number(extra.findings)||0}</b>`;
+  const summary = extra && (extra.error || extra.summary);
+  if(summary!==undefined) row.querySelector('.eng-summary').textContent = summary || '';
+  row.querySelector('.eng-summary').title = row.querySelector('.eng-summary').textContent;
 }
 
 function upsertFinding(f){
@@ -1585,17 +1658,16 @@ function renderScan(scan, target){
 }
 
 function renderEngines(engines){
-  const grid = $('engines-live');
-  if(!engines.length) return;
-  grid.innerHTML='';
-  engines.forEach(e=>{
-    const div=document.createElement('div');
-    div.className='eng-item '+(e.state==='completed'?'ok':e.state==='running'?'on':(e.state==='failed'||e.state==='not_installed')?'fail':'');
-    div.id='eng-'+e.engine;
-    const st = e.state==='completed'?'var(--ok)':e.state==='running'?'var(--run)':(e.state==='failed'||e.state==='not_installed')?'var(--err)':'var(--info)';
-    div.innerHTML=`<span class="st" style="background:${st}"></span><span>${e.engine}</span>`;
-    grid.appendChild(div);
-  });
+  const tbody = $('engines-live');
+  if(!Array.isArray(engines) || !engines.length){
+    if(!tbody.children.length) tbody.innerHTML='<tr><td colspan="5" class="empty">No engines ran</td></tr>';
+    return;
+  }
+  tbody.innerHTML = engines.map(e=>{
+    const item = typeof e==='string' ? {engine:e,state:'pending'} : e;
+    return engineRowHtml(item);
+  }).join('');
+  tbody.querySelectorAll('.eng-summary').forEach(cell=>{ cell.title = cell.textContent; });
 }
 
 function setProgress(p){
@@ -1691,13 +1763,18 @@ function renderFindings(){
     </tr>`;}).join('') || '<tr><td colspan=6 class="empty">No findings</td></tr>';
 }
 
+function setCounts(counts){
+  ['critical','high','medium','low','info'].forEach(k=>{
+    $('c-'+k).textContent = Number(counts && counts[k]) || 0;
+  });
+}
 function renderCounts(){
   const c = {critical:0,high:0,medium:0,low:0,info:0};
   findingCache.forEach(f=>{
-    const band=String(f.priority_band||'INFO').toLowerCase();
-    if(c[band]!==undefined) c[band]++;
+    const band=String(f.priority_band||'INFO').trim().toLowerCase();
+    if(c[band]!==undefined) c[band]++; else c.info++;
   });
-  Object.keys(c).forEach(k=>{ $('c-'+k).textContent = c[k]; });
+  setCounts(c);
 }
 
 function renderTech(){

@@ -702,7 +702,10 @@ def coverage(scan_id: str, db) -> Dict[str, Any]:
         missing_capabilities,
     )
     engines = db.get_engine_results(scan_id)
-    covered = covered_capabilities(engines)
+    findings = db.list_findings(scan_id)
+    from ..core.priority import engine_finding_counts
+    per_engine = engine_finding_counts(findings)
+    covered = covered_capabilities(engines, findings=findings)
     missing = missing_capabilities(covered)
     matrix = capability_status()
     surface = build_surface(scan_id, db)
@@ -713,7 +716,8 @@ def coverage(scan_id: str, db) -> Dict[str, Any]:
                     for c in missing],
         "matrix": matrix,
         "engine_results": [{
-            "engine": e["engine"], "state": e["state"], "findings": e.get("findings") or 0,
+            "engine": e["engine"], "state": e["state"],
+            "findings": per_engine.get(e["engine"], 0),
             "endpoints": e.get("endpoints") or 0, "duration": e.get("duration"),
             "summary": e.get("summary") or "",
         } for e in engines],

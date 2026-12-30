@@ -255,12 +255,20 @@ class BaseEngine(abc.ABC):
         findings: List[Finding] = []
         techs: List[Technology] = []
         endpoints: List[Endpoint] = []
+        parsed_state: Optional[str] = None
+        parsed_error: Optional[str] = None
         if parsed is not None:
             findings = parsed.findings
             techs = parsed.technologies
             endpoints = parsed.endpoints
             result.summary = parsed.summary
             result.stats = parsed.stats
+            if isinstance(parsed.extra, dict):
+                state_value = parsed.extra.get("state") or parsed.extra.get("engine_state")
+                if state_value in ("failed", "partial"):
+                    parsed_state = str(state_value)
+                if parsed.extra.get("error"):
+                    parsed_error = str(parsed.extra.get("error"))
 
         if proc.cancelled:
             result.state = EngineState.CANCELLED
@@ -269,6 +277,10 @@ class BaseEngine(abc.ABC):
             result.state = EngineState.FAILED
             result.summary = (result.summary or "") + " (timed out)"
             result.error = "engine timeout"
+        elif parsed_state:
+            result.state = EngineState(parsed_state)
+            if parsed_error:
+                result.error = parsed_error
         elif proc.exit_code not in self.success_exit_codes:
             result.state = EngineState.FAILED
             result.error = f"exit code {proc.exit_code}"
@@ -290,7 +302,8 @@ class BaseEngine(abc.ABC):
             engine=self.name,
         )
         emit("engine.finished", scan_id=ctx.scan_id, engine=self.name, state=result.state.value,
-             findings=result.findings, endpoints=result.endpoints, duration=proc.duration)
+             findings=result.findings, endpoints=result.endpoints, duration=proc.duration,
+             summary=result.summary, error=result.error)
         return result
 
     def build_env(self, ctx: ScanContext) -> Optional[Dict[str, str]]:

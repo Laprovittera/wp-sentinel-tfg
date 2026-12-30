@@ -110,3 +110,35 @@ def test_stream_since_default_replays_history_without_crash():
     loop.run_until_complete(run())
     loop.close()
     assert len(received) == 2
+
+
+def test_event_ids_are_unique_for_same_millisecond_burst():
+    bus = EventBus()
+    for i in range(80):
+        bus.emit("finding.created", scan_id="s1", finding={"id": i})
+    ids = [ev["id"] for ev in bus.snapshot()]
+    assert len(ids) == 80
+    assert len(set(ids)) == 80
+    assert [int(x) for x in ids] == sorted(int(x) for x in ids)
+
+
+def test_stream_after_id_replays_only_newer_events():
+    bus = EventBus()
+    bus.emit("finding.created", scan_id="s1", finding={"id": 1})
+    bus.emit("finding.created", scan_id="s1", finding={"id": 2})
+    last_id = int(bus.snapshot()[-1]["id"])
+    bus.emit("finding.created", scan_id="s1", finding={"id": 3})
+    received = []
+
+    async def run():
+        async for ev in bus.stream(scan_id="s1", after_id=last_id):
+            received.append(ev)
+            break
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(run())
+    loop.close()
+    assert len(received) == 1
+    import json
+    payload = json.loads(received[0].split("data: ", 1)[1])
+    assert payload["payload"]["finding"]["id"] == 3

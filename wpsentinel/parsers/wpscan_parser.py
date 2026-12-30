@@ -72,6 +72,14 @@ def parse_wpscan_json(data: str, scan_url: str = "") -> ParsedResult:
     else:
         return ParsedResult(summary="WPScan output not JSON", stats={"parse_error": True})
 
+    if doc.get("scan_aborted"):
+        reason = str(doc.get("scan_aborted")).strip() or "scan aborted by WPScan"
+        return ParsedResult(
+            summary=f"WPScan aborted: {reason}",
+            stats={"scan_aborted": reason, "aborted": True},
+            extra={"state": "failed", "error": reason},
+        )
+
     if doc.get("version"):
         stats["wpscan_version"] = doc["version"]
     if doc.get("start_time"):

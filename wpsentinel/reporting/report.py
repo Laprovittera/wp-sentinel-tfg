@@ -14,7 +14,11 @@ from typing import Any, Dict, List
 
 from ..storage.database import Database
 from ..core.risk import risk_summary
-from ..core.priority import PRIORITY_RULE_DESCRIPTION
+from ..core.priority import (
+    PRIORITY_RULE_DESCRIPTION,
+    engine_finding_counts as _shared_engine_finding_counts,
+    priority_band_counts as _shared_priority_band_counts,
+)
 from ..core.surface import build_dnsdumpster
 
 
@@ -353,13 +357,7 @@ _PRIORITY_BANDS = ("critical", "high", "medium", "low", "info")
 
 
 def _priority_counts(findings: List[dict]) -> Dict[str, int]:
-    counts = {band: 0 for band in _PRIORITY_BANDS}
-    for f in findings:
-        band = str(f.get("priority_band") or "INFO").strip().lower()
-        if band not in counts:
-            band = "info"
-        counts[band] += 1
-    return counts
+    return _shared_priority_band_counts(findings)
 
 
 def _wordpress_version(technologies: List[dict], target: dict) -> str:
@@ -422,15 +420,7 @@ def _collect_plugins_themes(technologies: List[dict], findings: List[dict]):
 
 
 def _engine_finding_counts(findings: List[dict]) -> Dict[str, int]:
-    counts: Dict[str, int] = {}
-    for f in findings:
-        for src in f.get("source_engines") or []:
-            src = str(src)
-            counts[src] = counts.get(src, 0) + 1
-            if ":" in src:
-                base = src.split(":", 1)[0]
-                counts[base] = counts.get(base, 0) + 1
-    return counts
+    return _shared_engine_finding_counts(findings)
 
 
 def _risk_rank(label: Any) -> int:
@@ -740,7 +730,7 @@ def render_html(report: Dict[str, Any]) -> str:
         engine_rows.append(
             f'<tr><td>{esc(e["engine"])}</td><td><span class="st-{esc(state)}">{esc(state)}</span></td>'
             f'<td>{duration_text}</td><td>{int(e.get("findings") or 0)}</td>'
-            f'<td>{esc(str(e.get("summary") or "")[:80])}</td></tr>'
+            f'<td>{esc(str(e.get("summary") or "")[:140])}</td></tr>'
         )
     engine_rows = "".join(engine_rows) or "<tr><td colspan=5>No engines ran</td></tr>"
 

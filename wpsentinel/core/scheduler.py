@@ -34,6 +34,20 @@ from ..engines.base import ScanContext
 from ..engines.registry import get_engine
 
 
+def plan_engine_names(plan: Any) -> List[List[str]]:
+    """Serialize the scheduler plan as engine-name lists for events/DB/UI."""
+    out: List[List[str]] = []
+    for stage in plan or []:
+        names: List[str] = []
+        items = stage if isinstance(stage, (list, tuple)) else [stage]
+        for item in items:
+            name = item.get("engine") if isinstance(item, dict) else item
+            if name:
+                names.append(str(name))
+        out.append(names)
+    return out
+
+
 class Scheduler:
     def __init__(self, ctx: ScanContext, profile: str,
                  selected: Optional[List[str]] = None,
@@ -109,10 +123,9 @@ class Scheduler:
         cfg = get_config()
         authorized = (ctx.scan_config or {}).get("authorized") is True
         results: Dict[str, Any] = {}
-        ctx.db.update_scan(ctx.scan_id, engine_plan=[
-            [i["engine"] for i in stage] for stage in self.plan
-        ])
-        emit("scan.state", scan_id=ctx.scan_id, state="planning", plan=self.plan,
+        plan_names = plan_engine_names(self.plan)
+        ctx.db.update_scan(ctx.scan_id, engine_plan=plan_names)
+        emit("scan.state", scan_id=ctx.scan_id, state="planning", plan=plan_names,
              decisions=self.decisions)
         for d in self.decisions:
             ctx.log(f"[scheduler] {d['engine']}: {d['decision']} - {d['reason']}",
