@@ -22,6 +22,7 @@ from ..events import emit
 from ..engines.base import ScanContext
 from ..models import Confidence
 from .intelligence.sources import lookup_component_vulns, provider_status
+from .versioning import clarify_unknown_installed, is_real_component, parse_version, version_is_affected
 
 
 def run_component_intel(ctx: ScanContext) -> Dict[str, Any]:
@@ -47,7 +48,9 @@ def run_component_intel(ctx: ScanContext) -> Dict[str, Any]:
             engine="intel")
 
     techs = ctx.db.list_technologies(ctx.scan_id)
-    components = [t for t in techs if t["category"] in ("plugin", "theme", "cms")]
+    components = [t for t in techs
+                  if t["category"] in ("plugin", "theme", "cms")
+                  and is_real_component(t.get("name"))]
     if not components:
         ctx.log("No components to enrich", engine="intel")
         return {"components": 0, "providers": consulted}
@@ -72,17 +75,37 @@ def run_component_intel(ctx: ScanContext) -> Dict[str, Any]:
         for v in vulns:
             if ctx.is_cancelled():
                 break
-            n_sources = len(v.sources)
-            if n_sources >= 2:
-                status_ = FindingStatus.LIKELY
-                confidence = Confidence.HIGH
+            if not is_real_component(v.component):
+                continue
+            title = v.title or f"Vulnerability in {v.component}"
+            applicability = version_is_affected(
+                v.installed_version, v.fixed_version, v.affected_versions, title,
+            )
+            if applicability is False:
+                continue
+            installed_known = parse_version(v.installed_version) is not None
+            if installed_known:
+                n_sources = len(v.sources)
+                if n_sources >= 2:
+                    status_ = FindingStatus.LIKELY
+                    confidence = Confidence.HIGH
+                else:
+                    status_ = FindingStatus.SUSPECTED
+                    confidence = Confidence.MEDIUM
             else:
+                # Unknown installed version: keep as a low-confidence suspected
+                # match and state clearly that applicability was not confirmed.
                 status_ = FindingStatus.SUSPECTED
-                confidence = Confidence.MEDIUM
+                confidence = Confidence.LOW
+            description = (v.description or
+                           f"{v.component} has a known vulnerability "
+                           f"(installed: {v.installed_version or 'unknown'}).")
+            if not installed_known:
+                description = clarify_unknown_installed(description)
+            cvss = v.cvss if isinstance(v.cvss, (int, float)) and not isinstance(v.cvss, bool) and v.cvss > 0 else None
             finding = Finding(
-                title=v.title or f"Vulnerability in {v.component}",
-                description=(v.description or f"{v.component} has a known vulnerability "
-                                              f"(installed: {v.installed_version or 'unknown'})."),
+                title=title,
+                description=description,
                 severity=Severity.from_value(v.severity),
                 confidence=confidence,
                 status=status_,
@@ -91,18 +114,18 @@ def run_component_intel(ctx: ScanContext) -> Dict[str, Any]:
                 installed_version=v.installed_version,
                 affected_versions=v.affected_versions,
                 fixed_version=v.fixed_version,
-                cvss=v.cvss,
+                cvss=cvss,
                 references=v.references,
                 cve=[v.cve] if v.cve else [],
                 source_engines=[f"intel:{src}" for src in v.sources],
                 evidence=[Evidence(
                     type="snippet",
                     description="vulnerability intelligence match",
-                    body_snippet=f"{v.title} | sources: {', '.join(v.sources)}",
+                    body_snippet=f"{title} | sources: {', '.join(v.sources)}",
                     raw={**v.to_dict(), "detection_reason": "version fingerprint from intelligence providers"},
                 )],
             )
-            if not v.cve and not v.references:
+            if installed_known and not v.cve and not v.references:
                 finding.status = FindingStatus.DETECTED
                 finding.confidence = Confidence.LOW
             findings.append(finding)

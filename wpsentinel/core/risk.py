@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from ..models import Severity
+from .priority import effective_cvss
 
 SEVERITY_WEIGHT = {"info": 1.0, "low": 2.5, "medium": 5.0, "high": 7.5, "critical": 9.5}
 CONFIDENCE_WEIGHT = {"low": 0.6, "medium": 0.8, "high": 1.0, "confirmed": 1.0}
@@ -30,7 +31,7 @@ STATUS_WEIGHT = {"detected": 0.5, "suspected": 0.8, "likely": 0.9,
 
 def score_finding(f: dict) -> Dict[str, Any]:
     sev = Severity.from_value(f.get("severity", "info"))
-    cvss = f.get("cvss")
+    cvss = effective_cvss(f)
     cvss_weight = 0.0
     if isinstance(cvss, (int, float)) and cvss > 0:
         cvss_weight = min(cvss / 10.0, 1.0)
@@ -70,7 +71,7 @@ def score_finding(f: dict) -> Dict[str, Any]:
     extra = f.get("extra") or {}
     epss = extra.get("epss_score")
     kev = extra.get("kev")
-    factors = {"cvss": round(cvss, 2) if isinstance(cvss, (int, float)) else None}
+    factors = {"cvss": round(cvss, 2) if isinstance(cvss, (int, float)) and cvss > 0 else None}
     if isinstance(epss, (int, float)) and epss > 0:
         # EPSS >= ~0.03 is "likely to be exploited"; top-percentile adds more
         if epss >= 0.9:

@@ -299,3 +299,52 @@ def test_panel_y_cinco_exporters_respetan_orden_persistido():
     assert osv[0]["severity"][0]["score"] == 6.5
     assert osv[0]["database_specific"]["epss_score"] == 0.01
     assert osv[0]["database_specific"]["cisa_kev"] is True
+
+
+def test_cvss_cero_sin_vector_o_ausente_usa_severidad_nativa():
+    from wpsentinel.core.priority import effective_cvss
+    score, band = compute_priority(_finding(
+        "CVSS cero sin vector", severity="medium", cve=["CVE-2026-0001"],
+        cvss=0.0, epss=0.05))
+    assert (score, band) == (500, "MEDIUM")
+    assert effective_cvss({"cvss": 0.0, "extra": {}}) is None
+    assert effective_cvss({"cvss": None, "extra": {"epss_score": 0.05}}) is None
+    # EPSS alone does not activate the weighted formula either.
+    score2, band2 = compute_priority(_finding(
+        "CVSS ausente", severity="low", cve=["CVE-2026-0002"],
+        cvss=None, epss=0.90))
+    assert (score2, band2) == (300, "LOW")
+
+
+def test_cvss_real_con_epss_usa_formula_y_kev_sigue_en_1000():
+    score, band = compute_priority(_finding(
+        "CVSS real y EPSS", severity="info", cve=["CVE-2026-0003"],
+        cvss=9.8, epss=0.05))
+    assert score == 379
+    assert band == "LOW"
+    kev_score, kev_band = compute_priority(_finding(
+        "KEV con CVSS ausente", severity="info", cve=["CVE-2026-0004"],
+        cvss=0.0, epss=0.05, kev=True))
+    assert (kev_score, kev_band) == (1000, "CRITICAL")
+
+
+def test_cvss_ausente_no_se_muestra_como_cero_en_reportes_ni_sarif():
+    db = Database(":memory:")
+    db.create_scan("s1", "https://example.test", "example.test", "https", "normal")
+    db.add_finding("s1", _finding(
+        "CVE sin CVSS", severity="medium", cve=["CVE-2026-0005"],
+        cvss=0.0, epss=0.05))
+    finding = db.get_finding("s1", "CVE sin CVSS")
+    assert finding["cvss"] is None
+    assert (finding["priority_score"], finding["priority_band"]) == (500, "MEDIUM")
+    report = build_report("s1", db)
+    markdown = render_markdown(report)
+    html_doc = render_html(report)
+    json_doc = json.loads(render_json(report))
+    sarif_doc = json.loads(render_sarif("s1", db))
+    assert "CVSS 0,0" not in html_doc
+    assert "CVE-2026-0005 · CVSS —" in html_doc
+    assert "**CVSS**: —" in markdown
+    assert "CVSS 0" not in markdown
+    assert json_doc["findings"][0]["cvss"] is None
+    assert "cvss" not in sarif_doc["runs"][0]["results"][0]["properties"]

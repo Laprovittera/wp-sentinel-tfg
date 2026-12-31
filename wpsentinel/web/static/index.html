@@ -1681,10 +1681,15 @@ function setProgress(p){
 }
 
 let sevFilter='', stFilter='', qFilter='';
+function validCvss(value){
+  if(value===null||value===undefined||value==='') return null;
+  const n=Number(value);
+  return Number.isFinite(n)&&n>0 ? n : null;
+}
 function compareFindingsByPriority(a,b){
   const score = (Number(b.priority_score)||0)-(Number(a.priority_score)||0);
   if(score) return score;
-  const cvssValue = f => f.cvss===null||f.cvss===undefined ? -1 : (Number(f.cvss)||0);
+  const cvssValue = f => { const v=validCvss(f.cvss); return v===null?-1:v; };
   const cvss = cvssValue(b)-cvssValue(a);
   return cvss || String(a.title||'').localeCompare(String(b.title||''));
 }
@@ -1696,9 +1701,9 @@ function priorityReason(f){
   const epss=typeof x.epss_score==='number'?x.epss_score:
     (typeof f.epss_score==='number'?f.epss_score:
     (f.epss&&typeof f.epss.score==='number'?f.epss.score:null));
-  const cvss=typeof f.cvss==='number'?f.cvss:null;
+  const cvss=validCvss(f.cvss);
   const signals='EPSS '+(epss===null?'n/a':(epss*100).toFixed(1)+'%')+
-    ' · CVSS '+(cvss===null?'n/a':cvss.toFixed(1));
+    ' · CVSS '+(cvss===null?'—':cvss.toFixed(1).replace('.',','));
   if(kev.known_exploited) return 'KEV: exploited in the wild · '+signals;
   if(epss===null||cvss===null) return 'Severity fallback ('+(f.severity||'info')+') · EPSS or CVSS missing · '+signals;
   return signals;
@@ -1716,7 +1721,9 @@ function findingIntelLine(f){
   const parts=[];
   const cves=Array.isArray(f.cve)?f.cve:(f.cve?[f.cve]:[]);
   if(cves.length) parts.push(cves.join(', '));
-  if(typeof f.cvss==='number') parts.push('CVSS '+f.cvss.toFixed(1).replace('.',','));
+  const cvss=validCvss(f.cvss);
+  if(cvss!==null) parts.push('CVSS '+cvss.toFixed(1).replace('.',','));
+  else if(cves.length) parts.push('CVSS —');
   const epss=typeof x.epss_score==='number'?x.epss_score:
     (f.epss&&typeof f.epss.score==='number'?f.epss.score:null);
   const epssPct=typeof x.epss_percentile==='number'?x.epss_percentile:
@@ -1832,7 +1839,7 @@ async function openFinding(id){
     <p><b>Severity:</b> ${esc(f.severity)} &nbsp; <b>Confidence:</b> ${esc(f.confidence)} &nbsp;
        <b>Status:</b> ${esc(f.status)} &nbsp; <b>Verified:</b> ${f.verified?'yes':'no'}</p>
     ${exploit}
-     <p><b>Category:</b> ${esc(f.category)} ${f.cvss!==null&&f.cvss!==undefined?'&nbsp; <b>CVSS:</b> '+esc(String(f.cvss)):''}</p>
+     <p><b>Category:</b> ${esc(f.category)} ${f.cvss!==null&&f.cvss!==undefined||(Array.isArray(f.cve)&&f.cve.length)?'&nbsp; <b>CVSS:</b> '+(validCvss(f.cvss)!==null?esc(String(validCvss(f.cvss))):'—'):''}</p>
     <p><b>Description:</b> ${esc(f.description||'-')}</p>
     <p><b>Component:</b> ${esc(f.component||'-')} ${f.installed_version?'v'+esc(f.installed_version):''}
        ${f.fixed_version?'<br><b>Fixed version:</b> '+esc(f.fixed_version):''}

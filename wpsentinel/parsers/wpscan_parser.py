@@ -15,6 +15,12 @@ from typing import Any, Dict, List, Optional
 from ..models import Evidence, Finding, FindingStatus, Severity
 from ..engines.base import ParsedResult
 from ..models import Confidence, Technology
+from ..core.versioning import (
+    clarify_unknown_installed,
+    is_real_component,
+    parse_version,
+    version_is_affected,
+)
 
 SEVERITY_BY_CVSS = {"9.0": "critical", "8.0": "high", "7.0": "high", "6.0": "medium",
                     "5.0": "medium", "4.0": "medium", "3.0": "low", "2.0": "low"}
@@ -95,9 +101,11 @@ def parse_wpscan_json(data: str, scan_url: str = "") -> ParsedResult:
             core_vulns = wpv.get("vulnerabilities") or []
             if core_vulns:
                 for vuln in core_vulns:
-                    findings.append(_vuln_finding(vuln, component="WordPress core",
-                                                  component_type="wordpress",
-                                                  installed=ver, url=scan_url))
+                    finding = _vuln_finding(vuln, component="WordPress core",
+                                            component_type="wordpress",
+                                            installed=ver, url=scan_url)
+                    if finding is not None:
+                        findings.append(finding)
             else:
                 _version_finding(findings, "WordPress core", ver, wpv, scan_url)
 
@@ -105,39 +113,46 @@ def parse_wpscan_json(data: str, scan_url: str = "") -> ParsedResult:
     plugins = doc.get("plugins") or {}
     stats["plugins"] = len(plugins)
     for slug, p in plugins.items():
-        if not isinstance(p, dict):
+        if not isinstance(p, dict) or not is_real_component(slug):
             continue
         ver = _version_str(p.get("version") or p.get("latest_version"))
         techs.append(Technology(slug, version=ver, category="plugin",
                                 confidence="confirmed", source="wpscan"))
         for vuln in (p.get("vulnerabilities") or []):
-            findings.append(_vuln_finding(vuln, component=slug, component_type="plugin",
-                                          installed=ver, url=scan_url))
+            finding = _vuln_finding(vuln, component=slug, component_type="plugin",
+                                    installed=ver, url=scan_url)
+            if finding is not None:
+                findings.append(finding)
 
     # ---- themes
     themes = doc.get("themes") or {}
     stats["themes"] = len(themes)
     for slug, t in themes.items():
-        if not isinstance(t, dict):
+        if not isinstance(t, dict) or not is_real_component(slug):
             continue
         ver = _version_str(t.get("version") or t.get("latest_version"))
         techs.append(Technology(slug, version=ver, category="theme",
                                 confidence="confirmed", source="wpscan"))
         for vuln in (t.get("vulnerabilities") or []):
-            findings.append(_vuln_finding(vuln, component=slug, component_type="theme",
-                                          installed=ver, url=scan_url))
+            finding = _vuln_finding(vuln, component=slug, component_type="theme",
+                                    installed=ver, url=scan_url)
+            if finding is not None:
+                findings.append(finding)
 
     # ---- active theme (main_theme) not always listed under "themes"
     main_theme = doc.get("main_theme") if isinstance(doc.get("main_theme"), dict) else None
     if main_theme:
         slug = main_theme.get("slug") or "main_theme"
-        ver = _version_str(main_theme.get("version") or main_theme.get("latest_version"))
-        if slug not in [t.name for t in techs]:
-            techs.append(Technology(slug, version=ver, category="theme",
-                                    confidence="confirmed", source="wpscan"))
-        for vuln in (main_theme.get("vulnerabilities") or []):
-            findings.append(_vuln_finding(vuln, component=slug, component_type="theme",
-                                          installed=ver, url=scan_url))
+        if is_real_component(slug):
+            ver = _version_str(main_theme.get("version") or main_theme.get("latest_version"))
+            if slug not in [t.name for t in techs]:
+                techs.append(Technology(slug, version=ver, category="theme",
+                                        confidence="confirmed", source="wpscan"))
+            for vuln in (main_theme.get("vulnerabilities") or []):
+                finding = _vuln_finding(vuln, component=slug, component_type="theme",
+                                        installed=ver, url=scan_url)
+                if finding is not None:
+                    findings.append(finding)
 
     # ---- users
     users = doc.get("users") or []
@@ -220,14 +235,16 @@ def _entry(entry: Dict[str, Any], findings: List[Finding], techs: List[Technolog
            scan_url: str) -> None:
     if "plugins" in entry:
         for slug, p in (entry.get("plugins") or {}).items():
-            if not isinstance(p, dict):
+            if not isinstance(p, dict) or not is_real_component(slug):
                 continue
             ver = _version_str(p.get("version") or p.get("latest_version"))
             techs.append(Technology(slug, version=ver, category="plugin",
                                     confidence="confirmed", source="wpscan"))
             for vuln in (p.get("vulnerabilities") or []):
-                findings.append(_vuln_finding(vuln, component=slug, component_type="plugin",
-                                              installed=ver, url=scan_url))
+                finding = _vuln_finding(vuln, component=slug, component_type="plugin",
+                                        installed=ver, url=scan_url)
+                if finding is not None:
+                    findings.append(finding)
     elif entry.get("type") == "user" and (entry.get("username") or entry.get("login")):
         findings.append(Finding(
             title=f"WordPress user discovered: {entry['username']}",
@@ -260,67 +277,95 @@ def _version_finding(findings: List[Finding], component: str, ver: str,
 
 
 def _vuln_finding(vuln: Any, component: str, component_type: str,
-                  installed: str, url: str) -> Finding:
+                  installed: Optional[str], url: str) -> Optional[Finding]:
+    if not is_real_component(component):
+        return None
     if not isinstance(vuln, dict):
         return _fallback_vuln(vuln, component, component_type, installed, url)
     title = vuln.get("title") or f"Vulnerability in {component}"
     refs = _refs(vuln)
     cves = _cve_list(refs, vuln.get("cve"))
-    refs_clean = refs
-    if cves and refs and refs[-1] == cves[-1]:
-        pass
+    fixed_version = vuln.get("fixed_in") or vuln.get("fixed_version") or vuln.get("fixed")
+    affected_versions = vuln.get("affected_versions")
+    applicability = version_is_affected(
+        installed, fixed_version, affected_versions, title,
+    )
+    if applicability is False:
+        return None
+    installed_known = parse_version(installed) is not None
     cvss = _cvss(vuln)
     sev = _severity_from_cvss(cvss, vuln)
+    description = str(vuln.get("description") or
+                      f"{component} {installed or 'unknown version'} is affected by a vulnerability.")
+    if not installed_known:
+        description = clarify_unknown_installed(description)
     f = Finding(
         title=title,
-        description=str(vuln.get("description") or
-                        f"{component} {installed} is affected by a vulnerability."),
-        severity=sev, confidence=Confidence.MEDIUM,
+        description=description,
+        severity=sev,
+        confidence=Confidence.MEDIUM if installed_known else Confidence.LOW,
         status=FindingStatus.SUSPECTED, category="known-vulnerabilities",
         component=component, component_type=component_type,
-        installed_version=installed, cvss=cvss, url=url,
+        installed_version=installed, fixed_version=fixed_version,
+        affected_versions=affected_versions, cvss=cvss, url=url,
         references=[r for r in refs if r not in cves or True],
         cve=list(dict.fromkeys(cves)),
         evidence=[Evidence(type="snippet", description="wpscan vulnerability entry",
-                           body_snippet=f"{title} | affected: {installed}")],
+                           body_snippet=f"{title} | affected: {installed or 'unknown'}")],
     )
-    if not f.cve and not f.references:
+    if installed_known and not f.cve and not f.references:
         f.status = FindingStatus.DETECTED
         f.confidence = Confidence.LOW
     return f
 
 
 def _fallback_vuln(vuln: Any, component: str, component_type: str,
-                   installed: str, url: str) -> Finding:
+                   installed: Optional[str], url: str) -> Optional[Finding]:
+    if not is_real_component(component):
+        return None
+    installed_known = parse_version(installed) is not None
+    description = f"WPScan reported a vulnerability affecting {component} {installed or 'unknown version'}."
+    if not installed_known:
+        description = clarify_unknown_installed(description)
     return Finding(
         title=f"Vulnerability reported for {component}",
-        description=f"WPScan reported a vulnerability affecting {component} {installed}.",
-        severity=Severity.MEDIUM, confidence=Confidence.LOW,
-        status=FindingStatus.DETECTED, category="known-vulnerabilities",
+        description=description,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.LOW,
+        status=FindingStatus.SUSPECTED if not installed_known else FindingStatus.DETECTED,
+        category="known-vulnerabilities",
         component=component, component_type=component_type,
         installed_version=installed, url=url)
 
 
-def _cvss(vuln: Dict[str, Any]) -> float:
-    c = vuln.get("cvss") or {}
+def _cvss(vuln: Dict[str, Any]) -> Optional[float]:
+    c = vuln.get("cvss")
     if isinstance(c, dict):
         bs = c.get("base_score")
+        vector = c.get("vector")
         try:
-            return float(bs)
+            score = float(bs)
         except (TypeError, ValueError):
-            pass
-        vec = c.get("vector")
-        if vec:
+            score = None
+        if score is not None:
+            if score > 0:
+                return score
+            if score == 0 and not vector:
+                return None
+        if vector:
             m = re.search(r"CVSS:3\.\d/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[UC]/"
-                          r"C:[NLH]/I:[NLH]/A:[NLH]", str(vec))
+                          r"C:[NLH]/I:[NLH]/A:[NLH]", str(vector))
             if m:
-                return _cvss_base_from_vector(str(vec))
-    if isinstance(c, (int, float)):
+                computed = _cvss_base_from_vector(str(vector))
+                return computed if computed > 0 else None
+        return None
+    if isinstance(c, (int, float)) and not isinstance(c, bool):
         try:
-            return float(c)
+            score = float(c)
         except (TypeError, ValueError):
-            pass
-    return 0.0
+            return None
+        return score if score > 0 else None
+    return None
 
 
 def _cvss_base_from_vector(vec: str) -> float:
@@ -352,7 +397,9 @@ def _cvss_base_from_vector(vec: str) -> float:
         return 0.0
 
 
-def _severity_from_cvss(cvss: float, vuln: Dict[str, Any]) -> Severity:
+def _severity_from_cvss(cvss: Optional[float], vuln: Dict[str, Any]) -> Severity:
+    if cvss is None:
+        cvss = 0.0
     if cvss >= 9.0:
         s = "critical"
     elif cvss >= 7.0:

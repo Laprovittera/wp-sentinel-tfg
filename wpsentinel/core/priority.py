@@ -44,6 +44,35 @@ PRIORITY_RULE_DESCRIPTION = (
 )
 
 
+def effective_cvss(finding: Mapping[str, Any]) -> float | None:
+    """Return a usable CVSS score, or None when it is missing/zero without vector.
+
+    A null/absent value or numeric 0 without a CVSS vector is treated exactly
+    like missing intelligence so the documented native-severity fallback applies.
+    ``0`` accompanied by a vector is kept as a present value.
+    """
+    raw = finding.get("cvss")
+    extra = finding.get("extra")
+    if not isinstance(extra, Mapping):
+        extra = {}
+    vector = (finding.get("cvss_vector") or extra.get("cvss_vector")
+              or finding.get("vector") or extra.get("vector"))
+    if isinstance(raw, Mapping):
+        vector = vector or raw.get("vector") or raw.get("cvss_vector")
+        raw = raw.get("base_score", raw.get("score"))
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    if value == 0 and not vector:
+        return None
+    return value
+
+
 def compute_priority(finding: Mapping[str, Any]) -> tuple[int, str]:
     """Return the canonical ``(priority_score, priority_band)`` for a finding.
 
@@ -84,7 +113,7 @@ def compute_priority(finding: Mapping[str, Any]) -> tuple[int, str]:
     if isinstance(epss_data, Mapping):
         epss_value = epss_data.get("score", epss_value)
     epss = normalize(epss_value, 1.0)
-    cvss = normalize(finding.get("cvss"), 10.0)
+    cvss = normalize(effective_cvss(finding), 10.0)
 
     if is_kev:
         score = KEV_PRIORITY_SCORE

@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 from urllib.parse import urljoin, urlparse
 
 from ..storage.database import Database
-from ..core.priority import PRIORITY_RULE_DESCRIPTION
+from ..core.priority import PRIORITY_RULE_DESCRIPTION, effective_cvss
 
 SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 LEVELS = {"critical": "error", "high": "error", "medium": "warning",
@@ -143,8 +143,9 @@ def render_sarif(scan_id: str, db: Database) -> str:
         evidence_props = _evidence_properties(f.get("evidence"))
         if evidence_props:
             result["properties"]["evidence"] = evidence_props
-        if f.get("cvss") is not None:
-            result["properties"]["cvss"] = f["cvss"]
+        cvss = effective_cvss(f)
+        if cvss is not None and cvss > 0:
+            result["properties"]["cvss"] = cvss
         result["properties"]["priority_score"] = f.get("priority_score", 0)
         result["properties"]["priority_band"] = f.get("priority_band", "INFO")
         if f.get("cve"):

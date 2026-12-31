@@ -16,6 +16,7 @@ from ..storage.database import Database
 from ..core.risk import risk_summary
 from ..core.priority import (
     PRIORITY_RULE_DESCRIPTION,
+    effective_cvss,
     engine_finding_counts as _shared_engine_finding_counts,
     priority_band_counts as _shared_priority_band_counts,
 )
@@ -262,6 +263,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         extra = f.get("extra") or {}
         epss = extra.get("epss_score")
         kev = extra.get("kev") or {}
+        cvss = effective_cvss(f)
         lines.append(f"### [{sev}] {f['title']}")
         lines.append("")
         lines.append(f"- **Priority**: {f.get('priority_band', 'INFO')} "
@@ -269,20 +271,21 @@ def render_markdown(report: Dict[str, Any]) -> str:
         if kev.get("known_exploited"):
             lines.append("- **Priority rationale**: CISA KEV override — exploited in the wild")
         elif f.get("cve"):
-            if epss is None or f.get("cvss") is None:
+            if epss is None or cvss is None:
                 lines.append(f"- **Priority rationale**: EPSS or CVSS missing; native severity fallback ({sev})")
             else:
-                epss_text = f"{float(epss)*100:.2f}%" if epss is not None else "n/a"
-                cvss_text = str(f.get("cvss")) if f.get("cvss") is not None else "n/a"
-                lines.append(f"- **Priority inputs**: EPSS {epss_text}; CVSS {cvss_text}/10")
+                epss_text = f"{float(epss)*100:.2f}%" if epss is not None else "—"
+                lines.append(f"- **Priority inputs**: EPSS {epss_text}; CVSS {_fmt_decimal(cvss, 1)}/10")
         else:
             lines.append(f"- **Priority rationale**: native severity fallback ({sev}; no CVE)")
         lines.append(f"- **Severity**: {sev}")
         lines.append(f"- **Confidence**: {f.get('confidence', 'low')}")
         lines.append(f"- **Status**: {f.get('status', 'detected')}")
         lines.append(f"- **Category**: {f.get('category', 'general')}")
-        if f.get("cvss") is not None:
+        if cvss is not None:
             lines.append(f"- **CVSS**: {f['cvss']}")
+        elif f.get("cve"):
+            lines.append("- **CVSS**: —")
         ex = extra
         if ex.get("kev", {}).get("known_exploited"):
             kev = ex["kev"]
@@ -478,9 +481,11 @@ def _intel_summary(f: Dict[str, Any]) -> str:
     cves = [str(c) for c in (f.get("cve") or []) if str(c).strip()]
     if cves:
         parts.append(", ".join(cves))
-    cvss = f.get("cvss")
-    if isinstance(cvss, (int, float)) and not isinstance(cvss, bool):
+    cvss = effective_cvss(f)
+    if cvss is not None:
         parts.append("CVSS " + _fmt_decimal(cvss, 1))
+    elif cves:
+        parts.append("CVSS —")
     epss = ex.get("epss_score")
     percentile = ex.get("epss_percentile")
     if epss is None and isinstance(f.get("epss"), dict):

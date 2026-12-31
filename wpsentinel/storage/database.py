@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config import get_config
-from ..core.priority import compute_priority
+from ..core.priority import compute_priority, effective_cvss
+from ..core.versioning import (
+    clarify_unknown_installed,
+    has_version_constraints,
+    is_real_component,
+    parse_version,
+    version_is_affected,
+)
 from ..models import EngineResult, ScanState
 
 SCHEMA = """
@@ -186,35 +193,112 @@ class Database:
         return compute_priority(normalized)
 
     def _migrate_finding_priority(self) -> None:
-        """Add priority columns to old databases and backfill with one rule."""
+        """Backfill/recompute priorities and normalize legacy finding data.
+
+        Runs on every database open so a corrected priority rule applies when
+        an existing scan is reopened. Also normalizes missing CVSS values and
+        applies version applicability to legacy WPScan/intel findings.
+        """
+        self.migration_stats = {
+            "removed_version": 0,
+            "removed_invalid_component": 0,
+            "removed_unconstrained_nvd": 0,
+            "priority_changed": 0,
+            "cvss_normalized": 0,
+            "unknown_version_clarified": 0,
+        }
         with self._lock:
             # Acquire the write lock before inspecting the schema so concurrent
             # startup migrations cannot both attempt the same ALTER TABLE.
             self._conn.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in self._conn.execute(
                 "PRAGMA table_info(findings)").fetchall()}
-            added_columns = False
             if "priority_score" not in columns:
                 self._conn.execute(
                     "ALTER TABLE findings ADD COLUMN priority_score INTEGER NOT NULL DEFAULT 0")
-                added_columns = True
             if "priority_band" not in columns:
                 self._conn.execute(
                     "ALTER TABLE findings ADD COLUMN priority_band TEXT NOT NULL DEFAULT 'INFO'")
-                added_columns = True
 
-            if added_columns:
-                rows = self._conn.execute("SELECT * FROM findings").fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM findings WHERE priority_score IS NULL OR priority_band IS NULL"
-                ).fetchall()
+            rows = self._conn.execute("SELECT * FROM findings").fetchall()
             for row in rows:
-                score, band = self._priority_for_finding(dict(row))
-                self._conn.execute(
-                    "UPDATE findings SET priority_score=?, priority_band=? WHERE id=?",
-                    (score, band, row["id"]),
-                )
+                original = dict(row)
+                f = dict(original)
+                extra = _d(f.get("extra"), {}) or {}
+                if not isinstance(extra, dict):
+                    extra = {}
+                sources = _d(f.get("source_engines"), []) or []
+                if not isinstance(sources, list):
+                    sources = [sources]
+                sources = [str(s) for s in sources]
+
+                updates: Dict[str, Any] = {}
+                # A CVSS of 0 without a vector is missing, not a real score.
+                cvss_raw = f.get("cvss")
+                if cvss_raw is not None:
+                    vector = (extra.get("cvss_vector") or extra.get("vector")
+                              or f.get("cvss_vector") or f.get("vector"))
+                    try:
+                        cvss_num = float(cvss_raw)
+                    except (TypeError, ValueError):
+                        cvss_num = None
+                    if cvss_num is None or cvss_num < 0 or (cvss_num == 0 and not vector):
+                        updates["cvss"] = None
+                        f["cvss"] = None
+                        self.migration_stats["cvss_normalized"] += 1
+
+                # Version applicability for legacy version-fingerprint findings.
+                is_version_source = any(
+                    s == "wpscan" or s.startswith("intel:") for s in sources)
+                if f.get("category") == "known-vulnerabilities" and is_version_source:
+                    component = f.get("component")
+                    if not is_real_component(component):
+                        self._conn.execute("DELETE FROM findings WHERE id=?", (f["id"],))
+                        self.migration_stats["removed_invalid_component"] += 1
+                        continue
+                    fixed = f.get("fixed_version") or ""
+                    affected = f.get("affected_versions") or ""
+                    title = f.get("title") or ""
+                    installed = f.get("installed_version")
+                    installed_known = parse_version(installed) is not None
+                    constrained = has_version_constraints(fixed, affected, title)
+                    applicable = version_is_affected(installed, fixed, affected, title)
+                    if applicable is False:
+                        self._conn.execute("DELETE FROM findings WHERE id=?", (f["id"],))
+                        self.migration_stats["removed_version"] += 1
+                        continue
+                    if (not constrained and installed_known
+                            and any(s.startswith("intel:nvd") for s in sources)):
+                        # Legacy NVD keyword-search rows without a CPE/version
+                        # range cannot be tied to the installed version; they
+                        # are not emitted under the corrected rule.
+                        self._conn.execute("DELETE FROM findings WHERE id=?", (f["id"],))
+                        self.migration_stats["removed_unconstrained_nvd"] += 1
+                        continue
+                    if not installed_known:
+                        desc = clarify_unknown_installed(f.get("description") or "")
+                        if desc != (f.get("description") or ""):
+                            updates["description"] = desc
+                            f["description"] = desc
+                        if f.get("status") != "suspected":
+                            updates["status"] = "suspected"
+                            f["status"] = "suspected"
+                        if f.get("confidence") != "low":
+                            updates["confidence"] = "low"
+                            f["confidence"] = "low"
+                        self.migration_stats["unknown_version_clarified"] += 1
+
+                score, band = self._priority_for_finding(f)
+                if score != original.get("priority_score") or band != original.get("priority_band"):
+                    updates["priority_score"] = score
+                    updates["priority_band"] = band
+                    self.migration_stats["priority_changed"] += 1
+                if updates:
+                    assignments = ", ".join(f"{key}=?" for key in updates)
+                    self._conn.execute(
+                        f"UPDATE findings SET {assignments} WHERE id=?",
+                        (*updates.values(), f["id"]),
+                    )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_findings_priority "
                 "ON findings(scan_id, priority_score DESC)")
@@ -376,6 +460,8 @@ class Database:
 
     # ------------------------------------------------------------ findings
     def add_finding(self, scan_id: str, f: dict) -> dict:
+        f = dict(f)
+        f["cvss"] = effective_cvss(f)
         priority_score, priority_band = compute_priority(f)
         with self._lock:
             self._conn.execute(

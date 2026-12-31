@@ -26,6 +26,7 @@ License-aware usage:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ import httpx
 from ...config import get_config
 from ...models import ProviderState
 from ...settings import get_settings
+from ..versioning import constraint_from_text, is_real_component
 
 API_TIMEOUT = 30
 
@@ -267,7 +269,7 @@ class WPScanProvider(VulnerabilityProvider):
 
     def lookup_component(self, component: str, version: Optional[str],
                          component_type: str = "plugin") -> List[Vuln]:
-        if not self.configured():
+        if not self.configured() or not is_real_component(component):
             return []
         if component_type not in ("plugin", "theme"):
             return []
@@ -421,18 +423,29 @@ class NVDProvider(VulnerabilityProvider):
             v = item.get("cve", {})
             cve_id = v.get("id", "")
             desc = _en_desc(v.get("descriptions") or [])
+            affected_versions, fixed_version = _nvd_version_constraints(
+                v, component, component_type)
+            if not affected_versions and not fixed_version:
+                # NVD keyword search is broad; do not map a CVE unless its
+                # CPE/description can be tied to this component and a range.
+                continue
             metrics = v.get("metrics", {}).get("cvssMetricV31") or \
                 v.get("metrics", {}).get("cvssMetricV30") or \
                 v.get("metrics", {}).get("cvssMetricV2") or []
             cvss = sev = None
             if metrics:
                 cd = metrics[0].get("cvssData", {})
-                cvss = cd.get("baseScore")
+                score = cd.get("baseScore")
+                try:
+                    cvss = float(score) if score is not None and float(score) > 0 else None
+                except (TypeError, ValueError):
+                    cvss = None
                 sev = (metrics[0].get("baseSeverity") or cd.get("baseSeverity") or "info").lower()
             out.append(Vuln(
                 id=f"nvd-{cve_id}", cve=cve_id, title=v.get("id", cve_id),
                 severity=sev or "info", cvss=cvss, component=component,
                 component_type=component_type, installed_version=version,
+                affected_versions=affected_versions, fixed_version=fixed_version,
                 description=desc,
                 references=[f"https://nvd.nist.gov/vuln/detail/{cve_id}"],
                 sources=[self.name],
@@ -462,7 +475,11 @@ class NVDProvider(VulnerabilityProvider):
         cvss = severity = None
         if metrics:
             cvss_data = metrics[0].get("cvssData", {})
-            cvss = cvss_data.get("baseScore")
+            score = cvss_data.get("baseScore")
+            try:
+                cvss = float(score) if score is not None and float(score) > 0 else None
+            except (TypeError, ValueError):
+                cvss = None
             severity = (metrics[0].get("baseSeverity") or
                         cvss_data.get("baseSeverity") or "info").lower()
         return Vuln(
@@ -834,6 +851,95 @@ def _en_desc(descriptions: List[dict]) -> str:
     return descriptions[0].get("description", "") if descriptions else ""
 
 
+def _norm_cpe_text(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def _cpe_matches_component(criteria: str, component: str) -> bool:
+    parts = str(criteria or "").split(":")
+    if len(parts) < 6:
+        return False
+    vendor = _norm_cpe_text(parts[3].replace("\\", ""))
+    product = _norm_cpe_text(parts[4].replace("\\", ""))
+    comp = _norm_cpe_text(component)
+    if not comp:
+        return False
+    # Exact product, product prefix (elementor -> elementor_page_builder), or
+    # vendor==component (elementor:website_builder). Do not substring-match
+    # unrelated products such as "ultimate_addons_for_elementor".
+    return product == comp or product.startswith(comp) or vendor == comp
+
+
+def _nvd_range_clauses(match: dict) -> str:
+    start_inc = match.get("versionStartIncluding")
+    start_exc = match.get("versionStartExcluding")
+    end_inc = match.get("versionEndIncluding")
+    end_exc = match.get("versionEndExcluding")
+    clauses = []
+    if start_inc:
+        clauses.append(f">= {start_inc}")
+    elif start_exc:
+        clauses.append(f"> {start_exc}")
+    if end_exc:
+        clauses.append(f"< {end_exc}")
+    elif end_inc:
+        clauses.append(f"<= {end_inc}")
+    if not clauses:
+        parts = str(match.get("criteria") or "").split(":")
+        version = parts[5] if len(parts) > 5 else ""
+        if version and version not in ("*", "-"):
+            clauses.append(f"= {version}")
+    return ", ".join(clauses)
+
+
+def _nvd_description_matches_component(desc: str, component: str,
+                                       component_type: str) -> bool:
+    low = str(desc or "").lower()
+    comp = str(component or "").replace("-", " ").replace("_", " ").lower()
+    if not comp or comp not in low.replace("-", " ").replace("_", " "):
+        return False
+    kind = str(component_type or "").lower()
+    if kind in ("theme", "plugin") and kind not in low:
+        return False
+    return True
+
+
+def _nvd_version_constraints(cve: dict, component: str,
+                             component_type: str) -> Tuple[Optional[str], Optional[str]]:
+    """Extract affected-version ranges / fixed version from NVD CPE configs."""
+    ranges: List[str] = []
+    fixed_values: List[str] = []
+    for config in cve.get("configurations") or []:
+        if not isinstance(config, dict):
+            continue
+        for node in config.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            for match in node.get("cpeMatch") or []:
+                if not isinstance(match, dict) or not match.get("vulnerable", True):
+                    continue
+                criteria = str(match.get("criteria") or "")
+                if not _cpe_matches_component(criteria, component):
+                    continue
+                clause = _nvd_range_clauses(match)
+                if clause and clause not in ranges:
+                    ranges.append(clause)
+                    end_exc = match.get("versionEndExcluding")
+                    if end_exc and str(end_exc) not in fixed_values:
+                        fixed_values.append(str(end_exc))
+    if ranges:
+        affected = " || ".join(ranges)
+        fixed = fixed_values[0] if len(ranges) == 1 and fixed_values else None
+        return affected, fixed
+    # Deferred NVD records often have empty configurations; use the English
+    # description only when it clearly names this component and type.
+    desc = _en_desc(cve.get("descriptions") or [])
+    spec = constraint_from_text(desc)
+    if spec and _nvd_description_matches_component(desc, component, component_type):
+        return spec, None
+    return None, None
+
+
 def _severity_text(v: dict) -> str:
     sev = str(v.get("severity") or "").lower()
     if "critical" in sev:
@@ -849,10 +955,11 @@ def _severity_text(v: dict) -> str:
 
 def _cvss_text(v: dict) -> Optional[float]:
     cvss = v.get("cvss") or {}
-    if isinstance(cvss, dict) and isinstance(cvss.get("base_score"), (int, float)):
-        return float(cvss["base_score"])
-    if isinstance(cvss, dict) and isinstance(cvss.get("score"), (int, float)):
-        return float(cvss["score"])
+    if isinstance(cvss, dict):
+        for key in ("base_score", "score"):
+            value = cvss.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                return float(value)
     return None
 
 
@@ -871,6 +978,8 @@ def _wp_affected(v: dict) -> Optional[str]:
 
 
 def _wp_fixed(v: dict) -> Optional[str]:
+    if v.get("fixed_in"):
+        return str(v.get("fixed_in"))
     for item in (v.get("affected_versions") or []):
         if isinstance(item, dict) and item.get("to_version"):
             return item.get("to_version")

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..storage.database import Database
-from ..core.priority import PRIORITY_RULE_DESCRIPTION
+from ..core.priority import PRIORITY_RULE_DESCRIPTION, effective_cvss
 
 OSV_SCHEMA_VERSION = "1.6.0"
 ECOSYSTEM = "Packagist"  # WordPress plugins are commonly mirrored on Packagist
@@ -45,12 +45,10 @@ def _parse_versions(versions) -> List[str]:
 
 
 def _severity(finding: Dict[str, Any]) -> List[dict]:
-    out = []
-    if finding.get("cvss") is not None:
-        score = finding["cvss"]
-        if isinstance(score, (int, float)):
-            out.append({"type": "CVSS_V3", "score": float(score)})
-    return out
+    cvss = effective_cvss(finding)
+    if cvss is not None and cvss > 0:
+        return [{"type": "CVSS_V3", "score": float(cvss)}]
+    return []
 
 
 def render_osv(scan_id: str, db: Database) -> str:
